@@ -965,6 +965,7 @@ function openEditor(fileId, preset = {}, { from } = {}) {
   const date = (preset.copyFrom ? null : ev?.date) || preset.date || ev?.date || todayStr();
   $('#evDate').value = date;
   $('#evEndDate').value = ev?.endDate && ev.endDate > (ev.date || date) && !preset.copyFrom ? ev.endDate : '';
+  $('#evEndDate').min = md.addDays(date, 1);
   const start = ev?.startTime || preset.time || '09:00';
   $('#evStart').value = start;
   $('#evEnd').value = ev ? (ev.endTime || '') : addMinutes(start, +settings.defaultDuration || 60);
@@ -2035,6 +2036,27 @@ function wireUI() {
   for (const id of ['#evDate', '#evStart', '#evEnd', '#evAllDay', '#evRecurring']) {
     $(id).addEventListener('input', () => { editing.touchedWhen = true; });
   }
+  // « Jusqu'au » : vide tant qu'on n'y touche pas ; en le touchant, il part du lendemain de la date de début
+  const endFrom = () => {
+    const d = $('#evDate').value;
+    if (!d) return;
+    $('#evEndDate').min = md.addDays(d, 1);
+    if (!$('#evEndDate').value) $('#evEndDate').value = md.addDays(d, 1);
+  };
+  $('#evEndDate').addEventListener('pointerdown', endFrom);
+  $('#evEndDate').addEventListener('focus', endFrom);
+  // Date de début changée : « Jusqu'au » suit, en gardant le même nombre de jours
+  let prevDate = null;
+  $('#evDate').addEventListener('focus', () => { prevDate = $('#evDate').value; });
+  $('#evDate').addEventListener('change', () => {
+    const d = $('#evDate').value, end = $('#evEndDate').value;
+    if (d && end && prevDate) {
+      const span = Math.round((toDate(end) - toDate(prevDate)) / 864e5);
+      $('#evEndDate').value = md.addDays(d, Math.max(1, span));
+    }
+    if (d) $('#evEndDate').min = md.addDays(d, 1);
+    prevDate = d;
+  });
 
   // Assistant IA
   $('#asForm').onsubmit = sendAssist;

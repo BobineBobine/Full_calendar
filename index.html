@@ -10,10 +10,10 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="icons/icon-192.png">
-  <link rel="stylesheet" href="style.css?v=15">
+  <link rel="stylesheet" href="style.css?v=16">
   <script src="vendor/fullcalendar.min.js"></script>
   <script src="vendor/fc-fr.min.js"></script>
-  <script type="module" src="js/app.js?v=14"></script>
+  <script type="module" src="js/app.js?v=15"></script>
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -136,7 +136,7 @@
   <dialog id="dlgDetail" class="sheet">
     <div class="sheet-handle"></div>
     <button type="button" class="ib sheet-close" data-close aria-label="Fermer"><svg><use href="#i-x"/></svg></button>
-    <div class="dt-cal"><span class="swatch"></span><span id="dtCal"></span></div>
+    <div class="dt-cal"><span class="swatch"></span><span id="dtCal"></span><span id="dtTentative" class="dt-tent" hidden>Provisoire</span></div>
     <h2 id="dtTitle"></h2>
     <div class="dt-meta"><svg><use href="#i-clock"/></svg><span id="dtWhen"></span></div>
     <div class="dt-meta" id="dtRecurRow"><svg><use href="#i-repeat"/></svg><span id="dtRecur"></span></div>
@@ -174,9 +174,12 @@
         <select id="evCal"></select>
       </label>
 
+      <div class="field"><span>Couleur</span><div id="evColors" class="ev-colors"></div></div>
+
       <div class="toggles">
         <label class="switch"><input type="checkbox" id="evAllDay" role="switch"><span class="track"></span> Toute la journée</label>
         <label class="switch"><input type="checkbox" id="evRecurring" role="switch"><span class="track"></span> Récurrent</label>
+        <label class="switch"><input type="checkbox" id="evTentative" role="switch"><span class="track"></span> Provisoire</label>
       </div>
 
       <div id="rowSingle" class="grid2">

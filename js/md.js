@@ -4,6 +4,11 @@
 // Récurrent :  title, allDay, startTime, endTime, type: recurring, daysOfWeek: [W],
 //              startRecur, endRecur?, skipDates?
 // Les clés inconnues et le corps de la note sont conservés tels quels.
+//
+// En plus (ignoré par le plugin, qui le laisse intact) :
+//   color: "#e0763c"         couleur propre à l'événement (sinon celle du calendrier)
+//   tags: [provisoire]       événement provisoire : affiché grisé et hachuré.
+//                            Un titre contenant « (prov) » ou « (provisoire) » compte aussi.
 
 export const DAY_LETTERS = ['U', 'M', 'T', 'W', 'R', 'F', 'S']; // index = Date.getDay() (dimanche = 0)
 
@@ -85,16 +90,25 @@ function fmtValue(v) {
  * Reconstruit la note. `fields` contient les clés connues (undefined = clé supprimée).
  * Les clés inconnues de la note d'origine sont recopiées à l'identique.
  */
-export function buildNote(note, fields, body) {
+export function buildNote(note, fields, body, extra = {}) {
   const fm = note?.fm || { data: {}, raw: {}, order: [] };
   const lines = [];
   for (const k of KEY_ORDER) {
     if (fields[k] === undefined) continue;
     lines.push(`${k}: ${fmtValue(fields[k])}`);
   }
+  // `extra` : autres clés à changer (color, tags…) ; undefined = inchangée, null = retirée
   for (const k of fm.order) {
     if (KEY_ORDER.includes(k)) continue;
+    if (k in extra && extra[k] !== undefined) {
+      if (extra[k] !== null) lines.push(`${k}: ${fmtValue(extra[k])}`);
+      continue;
+    }
     lines.push(...fm.raw[k]);
+  }
+  for (const [k, v] of Object.entries(extra)) {
+    if (v === undefined || v === null || fm.order.includes(k) || KEY_ORDER.includes(k)) continue;
+    lines.push(`${k}: ${fmtValue(v)}`);
   }
   const b = body !== undefined ? body : (note?.body ?? '');
   return `---\n${lines.join('\n')}\n---\n${b}`;
@@ -118,6 +132,17 @@ export function normTime(v) {
   if (/pm/i.test(s) && h < 12) h += 12;
   if (/am/i.test(s) && h === 12) h = 0;
   return `${String(h).padStart(2, '0')}:${m[2]}`;
+}
+
+/** Tags qui marquent un événement provisoire (le premier sert à l'écriture). */
+export const TENTATIVE_TAGS = ['provisoire', 'prov', 'tentative'];
+const isTentativeTag = t => TENTATIVE_TAGS.includes(String(t).replace(/^#/, '').toLowerCase());
+const TENTATIVE_TITLE = /\s*\((?:prov|provisoire)\.?\)/i;
+
+/** Couleur CSS acceptée dans `color:` (#hex, rgb(…), hsl(…) ou nom). */
+export function validColor(v) {
+  const s = String(v ?? '').trim();
+  return /^#[0-9a-f]{3,8}$/i.test(s) || /^(rgb|hsl)a?\([\d\s.,%/-]+\)$/i.test(s) || /^[a-z]{3,20}$/i.test(s) ? s : null;
 }
 
 function toArr(v) {
@@ -145,8 +170,11 @@ export function parseEvent(text, fileName = '') {
     startRecur: normDate(d.startRecur),
     endRecur: normDate(d.endRecur),
     skipDates: toArr(d.skipDates).map(normDate).filter(Boolean),
+    color: validColor(d.color),
+    tags: toArr(d.tags).map(t => t.replace(/^#/, '')),
     note,
   };
+  ev.tentative = ev.tags.some(isTentativeTag) || TENTATIVE_TITLE.test(ev.title);
   if (!ev.startTime) ev.allDay = true;
   if (type === 'rrule') {
     // Non géré finement : on affiche seulement la première occurrence.
@@ -200,6 +228,20 @@ export function occurrences(ev, rs, re) {
   }
   return out;
 }
+
+/**
+ * Tags à écrire pour rendre un événement provisoire ou non, en gardant ses autres tags.
+ * Renvoie undefined si rien ne change, null s'il ne reste aucun tag.
+ */
+export function tentativeTags(tags, on) {
+  const before = (tags || []).map(String);
+  const others = before.filter(t => !isTentativeTag(t));
+  const next = on ? [...others, before.find(isTentativeTag) || TENTATIVE_TAGS[0]] : others;
+  if (next.length === before.length && next.every((t, i) => t === before[i])) return undefined;
+  return next.length ? next : null;
+}
+/** Titre sans la marque « (prov) ». */
+export const stripTentative = t => String(t || '').replace(TENTATIVE_TITLE, '').trim();
 
 export function cleanTitle(t) {
   return String(t || '').replace(/[\\/:*?"<>|#^\[\]]/g, '').trim() || 'Sans titre';

@@ -186,6 +186,17 @@ function textColorFor(css) {
 }
 const toHex = css => '#' + rgbOf(css).map(x => pad(Math.round(x).toString(16))).join('');
 const colorOf = src => src?.color || '#3b82f6';
+/** Couleur d'un événement : la sienne (color:) sinon celle de son calendrier. */
+const evColor = (ev, src) => ev?.color || colorOf(src);
+/** Provisoire : couleur adoucie vers le fond (grisée), puis hachures en CSS. */
+function softColor(css) {
+  const [r, g, b] = rgbOf(css);
+  const [R, G, B] = rgbOf(getComputedStyle(document.body).backgroundColor || '#fff');
+  const k = 0.6;
+  return `rgb(${Math.round(r + (R - r) * k)}, ${Math.round(g + (G - g) * k)}, ${Math.round(b + (B - b) * k)})`;
+}
+// Couleurs proposées dans l'éditeur
+const EV_COLORS = ['#e5484d', '#f76b15', '#ffc53d', '#30a46c', '#12a594', '#0090ff', '#8e4ec6', '#d6409f', '#8b8d98'];
 
 // ---------- Événements ----------
 function getEvent(file) {
@@ -206,15 +217,16 @@ function eventsFn(info, success) {
     if (!src) continue;
     const ev = getEvent(f);
     if (!ev) continue;
-    const color = colorOf(src);
+    const color = evColor(ev, src);
+    const bg = ev.tentative ? softColor(color) : color;
     for (const o of md.occurrences(ev, rs, re)) {
       out.push({
         id: ev.type === 'recurring' ? `${f.id}|${o.date}` : f.id,
         title: ev.title,
         start: o.start, end: o.end, allDay: o.allDay,
-        backgroundColor: color, borderColor: color, textColor: textColorFor(color),
+        backgroundColor: bg, borderColor: color, textColor: textColorFor(bg),
         editable: ev.type === 'single' && settings.dragMode !== 'off',
-        classNames: ev.type === 'recurring' ? ['fc-recurring'] : [],
+        classNames: [...(ev.type === 'recurring' ? ['fc-recurring'] : []), ...(ev.tentative ? ['fc-tentative'] : [])],
         extendedProps: { fileId: f.id, occDate: o.date },
       });
     }
@@ -384,7 +396,13 @@ async function saveEvent(fileId, f) {
   const note = file ? md.splitNote(file.text) : null;
   const oldEv = file ? getEvent(file) : null;
   const fields = fieldsFromForm(f, note, oldEv);
-  const text = md.buildNote(note, fields, f.body);
+  // Couleur propre et tag « provisoire » : clés ignorées par le plugin Full Calendar, qui les garde intactes
+  const extra = {
+    color: f.color || (note?.fm?.data?.color !== undefined ? null : undefined),
+    tags: md.tentativeTags(file ? oldEv?.tags : editing?.tags, f.tentative),
+  };
+  if (!file && extra.tags === undefined && editing?.tags?.length) extra.tags = editing.tags; // copie : tags repris
+  const text = md.buildNote(note, fields, f.body, extra);
   const newEv = { type: f.recurring ? 'recurring' : 'single', title: f.title, date: f.date, daysOfWeek: f.days };
   const name = md.fileNameFor(newEv);
 
@@ -572,18 +590,40 @@ function weekDivider(ws) {
 
 function agItem(it) {
   const { ev } = it;
-  const color = colorOf(it.src);
+  const base = evColor(ev, it.src);
+  const color = ev.tentative ? softColor(base) : base;
+  const tent = ev.tentative ? ' tentative' : '';
   let time = ev.allDay ? 'Toute la journée' : (ev.endTime ? `${ev.startTime} – ${ev.endTime}` : ev.startTime);
   if (it.multi && it.date !== it.occDate) {
     const n = Math.round((toDate(it.lastDay) - toDate(it.occDate)) / 864e5) + 1;
     const k = Math.round((toDate(it.date) - toDate(it.occDate)) / 864e5) + 1;
-    return `<button class="ag-ev cont" data-id="${esc(it.fileId)}" data-date="${it.occDate}" style="--c:${esc(color)};--t:${textColorFor(color)}">
+    return `<button class="ag-ev cont${tent}" data-id="${esc(it.fileId)}" data-date="${it.occDate}" style="--c:${esc(color)};--t:${textColorFor(color)};--b:${esc(base)}">
       <span class="ag-title">${esc(ev.title)}</span><span class="ag-time">jour ${k}/${n}</span></button>`;
   }
   if (it.multi) time += ` · jusqu’au ${fd(it.lastDay, F.dm)}`;
-  return `<button class="ag-ev" data-id="${esc(it.fileId)}" data-date="${it.occDate}" style="--c:${esc(color)};--t:${textColorFor(color)}">
+  return `<button class="ag-ev${tent}" data-id="${esc(it.fileId)}" data-date="${it.occDate}" style="--c:${esc(color)};--t:${textColorFor(color)};--b:${esc(base)}">
     <span class="ag-title">${ev.type === 'recurring' ? '<span class="rec">↻</span>' : ''}${esc(ev.title)}</span>
     <span class="ag-time">${esc(time)}</span></button>`;
+}
+
+/**
+ * Événements d'un jour : ceux qui se chevauchent (même moment) sont mis côte à côte,
+ * comme les événements « toute la journée » entre eux.
+ */
+function agList(list) {
+  const row = items => (items.length === 1 ? agItem(items[0]) : `<div class="ag-row${items.length > 3 ? ' wrap' : ''}">${items.map(agItem).join('')}</div>`);
+  const out = [];
+  const allDay = list.filter(x => x.ev.allDay || x.multi);
+  if (allDay.length) out.push(row(allDay));
+  let cl = [], end = -1;
+  for (const it of list.filter(x => !(x.ev.allDay || x.multi))) {
+    const s = toMin(it.ev.startTime);
+    const e = it.ev.endTime ? (toMin(it.ev.endTime) > s ? toMin(it.ev.endTime) : 1440) : s + 30;
+    if (cl.length && s < end) { cl.push(it); end = Math.max(end, e); }
+    else { if (cl.length) out.push(row(cl)); cl = [it]; end = e; }
+  }
+  if (cl.length) out.push(row(cl));
+  return out.join('');
 }
 
 function renderAgenda({ keepScroll = false } = {}) {
@@ -629,7 +669,7 @@ function renderAgenda({ keepScroll = false } = {}) {
     const wd = toDate(d).getDay();
     html += `<section class="ag-day${d === today ? ' today' : ''}${d < today ? ' past' : ''}${list.length ? '' : ' empty'}${wd === 0 || wd === 6 ? ' we' : ''}" data-date="${d}">
       <div class="ag-date"><b>${+d.slice(8)}</b><span class="ag-wd"><small>${esc(fd(d, F.wd).replace('.', ''))}</small><button type="button" class="ag-add" aria-label="Ajouter un événement le ${esc(fd(d, F.short))}">+</button></span></div>
-      <div class="ag-events">${rel ? `<div class="ag-rel">${rel}</div>` : ''}${list.length ? list.map(agItem).join('') : '<div class="ag-empty"></div>'}</div>
+      <div class="ag-events">${rel ? `<div class="ag-rel">${rel}</div>` : ''}${list.length ? agList(list) : '<div class="ag-empty"></div>'}</div>
     </section>`;
   }
   html += `<div class="ag-sentinel" id="agBottom">${atEnd ? '<div class="ag-end">Fin de l’agenda</div>' : '<span class="ag-more">…</span>'}</div>`;
@@ -725,6 +765,7 @@ function setView(v) {
     if (calendar.view.type !== v) calendar.changeView(v);
     calendar.updateSize();
     $('#hdrTitleText').textContent = calendar.view.title;
+    scheduleFitMonth();
   }
 }
 
@@ -757,8 +798,9 @@ function renderDetail() {
   const ev = getEvent(file);
   const src = sourceById(file.calId);
   const dlg = $('#dlgDetail');
-  dlg.style.setProperty('--ev-color', colorOf(src));
+  dlg.style.setProperty('--ev-color', evColor(ev, src));
   $('#dtCal').textContent = src?.name || '';
+  $('#dtTentative').hidden = !ev?.tentative;
   $('#dtTitle').textContent = ev?.title || file.name;
   $('#dtWhen').textContent = ev ? whenText(ev, detail.occDate) : '';
   const rec = ev?.type === 'recurring';
@@ -934,6 +976,10 @@ function openEditor(fileId, preset = {}, { from } = {}) {
   editing.bodyShown = file ? bodyShown : null; // copie : le corps est toujours écrit
   $('#evBody').value = bodyShown;
   $('#evWarn').hidden = !ev?.unsupported;
+  editing.color = ev?.color || null;
+  editing.tags = file ? (ev?.tags || []) : (ev?.tags || []).filter(t => !md.TENTATIVE_TAGS.includes(t.toLowerCase()));
+  $('#evTentative').checked = !!ev?.tentative;
+  renderEvColors();
   editing.duration = timeDiff($('#evStart').value, $('#evEnd').value) || (+settings.defaultDuration || 60);
   $('#quickHint').hidden = true;
 
@@ -941,6 +987,17 @@ function openEditor(fileId, preset = {}, { from } = {}) {
   const d = $('#dlgEvent');
   if (from) swapDlg(from, d); else openDlg(d);
   if (!file) setTimeout(() => $('#evTitle').focus(), 80);
+}
+
+/** Pastilles de couleur de l'éditeur : « calendrier » (aucune couleur propre), couleurs proposées, autre. */
+function renderEvColors() {
+  const calColor = colorOf(sourceById($('#evCal').value));
+  const cur = editing.color;
+  const custom = cur && !EV_COLORS.includes(cur.toLowerCase());
+  $('#evColors').innerHTML =
+    `<button type="button" class="evc evc-cal" data-color="" aria-pressed="${!cur}" title="Couleur du calendrier" style="--c:${esc(calColor)}"><span>Calendrier</span></button>`
+    + EV_COLORS.map(c => `<button type="button" class="evc" data-color="${c}" aria-pressed="${cur?.toLowerCase() === c}" style="--c:${c}" aria-label="Couleur ${c}"></button>`).join('')
+    + `<label class="evc evc-custom" aria-pressed="${!!custom}" title="Autre couleur"${custom ? ` style="--c:${esc(cur)}"` : ''}><input type="color" value="${esc(custom ? toHex(cur) : '#888888')}" aria-label="Autre couleur">+</label>`;
 }
 
 function onTitleInput() {
@@ -990,7 +1047,10 @@ function readEditor() {
     startRecur: $('#evStartRecur').value || null,
     endRecur: $('#evEndRecur').value || null,
     days: [...$('#evDays').querySelectorAll('input:checked')].map(cb => cb.value),
+    color: editing.color || null,
+    tentative: $('#evTentative').checked,
   };
+  if (!f.tentative) f.title = md.stripTentative(f.title) || f.title; // « (prov) » retiré du titre
   const bodyVal = $('#evBody').value;
   if (editing.bodyShown === null || bodyVal !== editing.bodyShown) {
     f.body = bodyVal.trim() ? '\n' + bodyVal.replace(/\s+$/, '') + '\n' : '';
@@ -1099,7 +1159,7 @@ function runSearch() {
         snip = (a > 0 ? '…' : '') + it.body.slice(a, a + 140);
       }
     }
-    return `<button class="result${occ.past ? ' past' : ''}" data-id="${esc(it.f.id)}" data-date="${occ.date}" style="--c:${esc(colorOf(src))}">
+    return `<button class="result${occ.past ? ' past' : ''}" data-id="${esc(it.f.id)}" data-date="${occ.date}" style="--c:${esc(evColor(getEvent(it.f), src))}">
       <span class="r-date"><b>${day}</b><small>${esc(mon)}</small></span>
       <span class="r-main"><span class="r-title">${highlight(ev.title, toks)}</span>
       <span class="r-sub">${esc(sub)}</span>${snip ? `<span class="r-snip">${highlight(snip, toks)}</span>` : ''}</span>
@@ -1141,7 +1201,7 @@ function runRecentSearch() {
     const occ = nextOccurrence(it.ev, today);
     const mon = fd(occ.date, F.mon).replace('.', '') + (occ.date.slice(0, 4) !== curYear ? ` ${occ.date.slice(2, 4)}` : '');
     const sub = `${field === 'created' ? 'Ajouté' : 'Modifié'} ${ago(it.f[field])} · ${it.src.name}`;
-    html += `<button class="result${occ.past ? ' past' : ''}" data-id="${esc(it.f.id)}" data-date="${occ.date}" style="--c:${esc(colorOf(it.src))}">
+    html += `<button class="result${occ.past ? ' past' : ''}" data-id="${esc(it.f.id)}" data-date="${occ.date}" style="--c:${esc(evColor(getEvent(it.f), it.src))}">
       <span class="r-date"><b>${+occ.date.slice(8, 10)}</b><small>${esc(mon)}</small></span>
       <span class="r-main"><span class="r-title">${highlight(it.ev.title, toks)}</span><span class="r-sub">${esc(sub)}</span></span></button>`;
   }
@@ -1743,6 +1803,53 @@ function setActiveView(type) {
   for (const b of document.querySelectorAll('#viewNav button')) b.setAttribute('aria-pressed', String(b.dataset.view === type));
 }
 
+/**
+ * Vue Mois : plutôt que « +2 », on raccourcit les titres. Pour chaque jour, on calcule combien de lignes
+ * de titre chaque événement peut prendre pour que tous tiennent dans la case (au moins 1 ligne, au plus
+ * le réglage « titre sur N lignes ») ; « +N » ne reste que si même 1 ligne par événement ne suffit pas.
+ */
+let fitRaf = 0, fitting = false;
+function scheduleFitMonth() {
+  if (fitting) return;
+  cancelAnimationFrame(fitRaf);
+  fitRaf = requestAnimationFrame(fitMonth);
+}
+function fitMonth() {
+  if (!calendar || calendar.view.type !== 'dayGridMonth' || currentView !== 'dayGridMonth') return;
+  const root = $('#cal');
+  const tds = [...root.querySelectorAll('.fc-daygrid-day[data-date]')];
+  const rows = root.querySelectorAll('.fc-daygrid-body tbody > tr').length;
+  const body = root.querySelector('.fc-daygrid-body');
+  if (!tds.length || !rows || !body) return;
+  const scroller = body.closest('.fc-scroller') || body.parentElement;
+  const rowH = scroller.clientHeight / rows;
+  // Nombre d'événements par jour (y compris ceux sur plusieurs jours)
+  const counts = {};
+  const rs = fmtDate(calendar.view.activeStart), re = fmtDate(calendar.view.activeEnd);
+  for (const it of collectOccurrences(rs, re)) counts[it.date] = (counts[it.date] || 0) + 1;
+  const sample = root.querySelector('.fc-daygrid-event .fc-event-title') || root;
+  const lineH = parseFloat(getComputedStyle(sample).fontSize) * 1.18;
+  const overhead = 5; // marges, bordures et rembourrage d'un événement
+  const max = +settings.monthLines || 2;
+  let changed = false;
+  for (const td of tds) {
+    const n = counts[td.dataset.date] || 0;
+    const top = td.querySelector('.fc-daygrid-day-top')?.offsetHeight || 20;
+    const avail = rowH - top - 4;
+    let k = n ? Math.floor((avail / n - overhead) / lineH) : max;
+    k = Math.max(1, Math.min(max, k));
+    const want = k < max ? String(k) : '';
+    if ((td.dataset.lines || '') !== want) {
+      if (want) td.dataset.lines = want; else delete td.dataset.lines;
+      changed = true;
+    }
+  }
+  if (changed) {
+    fitting = true; // updateSize : FullCalendar recalcule ce qui tient, avec les titres raccourcis
+    try { calendar.updateSize(); } finally { fitting = false; }
+  }
+}
+
 function initCalendar() {
   const saved = LS.get('fc.view', null);
   calendar = new FullCalendar.Calendar($('#cal'), {
@@ -1786,7 +1893,10 @@ function initCalendar() {
     }),
     eventDrop: onMove,
     eventResize: onMove,
+    eventsSet: () => scheduleFitMonth(),
+    windowResize: () => scheduleFitMonth(),
     datesSet: info => {
+      scheduleFitMonth();
       if (['agenda', 'notes', 'vault'].includes(currentView)) return;
       $('#hdrTitleText').textContent = info.view.title;
     },
@@ -1897,7 +2007,20 @@ function wireUI() {
   $('#evCancel').onclick = () => closeDlg($('#dlgEvent'));
   $('#evAllDay').onchange = updateEditorVisibility;
   $('#evRecurring').onchange = updateEditorVisibility;
-  $('#evCal').onchange = updateCalColor;
+  $('#evCal').onchange = () => { updateCalColor(); renderEvColors(); };
+  $('#evColors').addEventListener('click', e => {
+    const b = e.target.closest('button.evc');
+    if (!b) return;
+    editing.color = b.dataset.color || null;
+    renderEvColors();
+  });
+  $('#evColors').addEventListener('input', e => {
+    if (e.target.type !== 'color') return;
+    editing.color = e.target.value;
+    const l = e.target.closest('.evc-custom');
+    l.style.setProperty('--c', e.target.value);
+    for (const x of $('#evColors').querySelectorAll('.evc')) x.setAttribute('aria-pressed', String(x === l));
+  });
   $('#evTitle').addEventListener('input', onTitleInput);
   $('#quickApply').onclick = applyQuick;
   // L'heure de fin suit l'heure de début en gardant la même durée (1 h par défaut)

@@ -50,4 +50,25 @@ assert.equal(md.parseEvent('---\n---\n'), null);
 e = md.parseEvent(`---\ntitle: S\nstartTime: 9:00\ntype: recurring\ndaysOfWeek: [M]\nstartRecur: 2026-11-01\nskipDates: [2026-11-23]\n---\n`);
 assert.deepEqual(md.occurrences(e, '2026-11-16', '2026-12-01').map(o => o.date), ['2026-11-16', '2026-11-30']);
 assert.equal(e.startTime, '09:00');
+// Couleur et provisoire (tags), conservés par le plugin
+e = md.parseEvent(`---\ntitle: Dîner\ndate: 2026-12-01\ncolor: "#e0763c"\ntags:\n  - perso\n  - provisoire\n---\nCorps`);
+assert.equal(e.color, '#e0763c');
+assert.deepEqual(e.tags, ['perso', 'provisoire']);
+assert.equal(e.tentative, true);
+assert.equal(md.parseEvent(`---\ntitle: petit dej albert (prov)\ndate: 2026-12-01\n---\n`).tentative, true);
+assert.equal(md.parseEvent(`---\ntitle: Normal\ndate: 2026-12-01\ncolor: javascript:x\n---\n`).color, null);
+assert.deepEqual(md.tentativeTags(['perso', 'provisoire'], false), ['perso']);
+assert.deepEqual(md.tentativeTags([], true), ['provisoire']);
+assert.equal(md.tentativeTags(['provisoire'], true), undefined);
+assert.equal(md.tentativeTags(['provisoire'], false), null);
+assert.equal(md.stripTentative('petit dej albert (prov)'), 'petit dej albert');
+// buildNote : color/tags changés, le reste intact
+const n = md.splitNote(`---\ntitle: Dîner\ndate: 2026-12-01\nfoo: bar\ntags:\n  - perso\n  - provisoire\n---\nCorps`);
+let o2 = md.buildNote(n, { title: 'Dîner', date: '2026-12-01' }, undefined, { color: '#e0763c', tags: ['perso'] });
+assert.equal(o2, '---\ntitle: Dîner\ndate: 2026-12-01\nfoo: bar\ntags: [perso]\ncolor: "#e0763c"\n---\nCorps');
+o2 = md.buildNote(n, { title: 'Dîner', date: '2026-12-01' }, undefined, { tags: null });
+assert.equal(o2, '---\ntitle: Dîner\ndate: 2026-12-01\nfoo: bar\n---\nCorps');
+// sans `extra` (glisser-déposer) : tags conservés à l'identique
+o2 = md.buildNote(n, { title: 'Dîner', date: '2026-12-02' });
+assert.match(o2, /tags:\n  - perso\n  - provisoire\n/);
 console.log('OK - tous les tests passent');

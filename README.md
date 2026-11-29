@@ -5,6 +5,13 @@ directement les notes d'événements du plugin Obsidian **Full Calendar**
 (et **Full Calendar Remastered**) stockées sur **OneDrive**.
 
 - **Agenda à défilement infini**, vers le passé comme vers le futur, plus les vues **Jour / 3 jours / Semaine / Mois** (balayage gauche-droite pour changer de période).
+- **Événements simultanés côte à côte** dans l'agenda (ceux qui se chevauchent, et ceux « toute la journée » entre eux).
+- **Couleur par événement** et option **Provisoire** (grisé, hachuré, en italique) dans l'éditeur.
+  Compatible avec le plugin Full Calendar : c'est écrit dans les propriétés de la note, `color: "#e5484d"` et
+  `tags: [provisoire]` ; le plugin les ignore et les garde intactes (dans Obsidian, l'événement garde la couleur
+  du calendrier). Un titre contenant « (prov) » compte aussi comme provisoire. Le tag `#provisoire` permet de
+  retrouver ces événements dans Obsidian.
+- **Vue Mois sans « +2 »** autant que possible : les jours chargés passent leurs titres sur une ligne (raccourcis).
 - **Séparateurs de semaine** dans l'agenda, avec une mini-icône de calendrier (mois + semaine du mois en surbrillance) et un **+** à côté de chaque jour.
 - **Dates d'ajout et de modification** des notes dans la fiche, et tri « Récemment ajoutés / modifiés » dans la recherche.
 - **Réglages** : onglets affichés et onglet au démarrage, thème, taille du texte (appli et notes), week-ends, numéros de semaine, plage horaire, nombre de lignes en vue Mois, durée et calendrier par défaut, glisser-déposer (avec ou sans confirmation, ou désactivé).

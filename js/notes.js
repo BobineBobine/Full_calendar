@@ -372,22 +372,68 @@ function ensureReady() {
 }
 
 // ---------- Jours récents (panneau latéral) et « Tout relire » ----------
-const RC_DAYS = [7, 14, 21, 31];
+// Période : 7 à 31 jours (notes relues une à une sur OneDrive), ou 0 = tout (notes du jour trouvées dans l'index du coffre).
+const RC_DAYS = [7, 14, 21, 31, 0];
+const RC_STEP = 60; // jours affichés à la fois dans le panneau (« Voir plus » pour la suite)
+const RV_STEP = 15; // notes rendues à la fois dans « Tout relire » (la suite en défilant)
+const RC_YEARS = 40; // « Tout » : jusqu'où remonter au plus
 const rc = {
   days: RC_DAYS.includes(LS.get('nq.recentDays', 21)) ? LS.get('nq.recentDays', 21) : 21,
   pinned: LS.get('nq.recentOpen', true), // grand écran : panneau affiché à côté de la note
   drawer: false, // petit écran : panneau ouvert par-dessus la note
-  q: '', loading: false, at: 0, failed: false,
+  q: '', loading: false, at: 0, failed: false, limit: RC_STEP,
   newestFirst: LS.get('nq.reviewNewest', true),
+  vault: null, // index du coffre : chemin en minuscules -> { eTag, text }
+  allDates: null, allKey: '', // « Tout » : jours qui ont une note, mémorisés
 };
+const memo = new Map(); // date -> { text, d } : aperçus déjà calculés
+const rv = { list: [], shown: 0, obs: null };
 let rcTimer = null;
+const all = () => rc.days === 0;
 const wide = () => matchMedia('(min-width: 900px)').matches;
 const rcVisible = () => active && configured() && (wide() ? rc.pinned : rc.drawer);
 const capFirst = s => s.charAt(0).toUpperCase() + s.slice(1);
 const fmtDay = (d, o) => new Intl.DateTimeFormat('fr-FR', o).format(fromYmd(d));
 const escH = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const periodLabel = () => (all() ? 'tout' : `${rc.days} derniers jours`);
+
+/** « Tout » : jours (du plus récent au plus ancien) dont la note existe dans l'index du coffre. */
+function allDailyDates() {
+  const v = rc.vault;
+  const key = v ? `${v.size}|${JSON.stringify(cfg())}|${todayStr()}` : '';
+  if (rc.allDates && key === rc.allKey) return rc.allDates;
+  const out = [todayStr()];
+  if (v) {
+    const folder = (cfg().folder || '').toLowerCase().replace(/^\/+|\/+$/g, '');
+    let total = 0;
+    for (const p of v.keys()) if (!folder || p.startsWith(folder + '/')) total++;
+    let found = v.has(pathsFor(todayStr()).rel.toLowerCase() + '.md') ? 1 : 0;
+    const d = fromYmd(todayStr());
+    for (let i = 1; i < RC_YEARS * 366 && found < total; i++) {
+      d.setDate(d.getDate() - 1);
+      const date = ymd(d);
+      if (v.has(daily.dailyPath(d, cfg()).toLowerCase() + '.md')) { out.push(date); found++; }
+    }
+  }
+  // notes gardées sur le téléphone mais pas encore dans l'index
+  const known = new Set(out);
+  for (const full of [...Object.keys(cache), ...Object.keys(drafts)]) {
+    const m = recentByFull(full);
+    if (m && !known.has(m)) { out.push(m); known.add(m); }
+  }
+  out.sort((a, b) => b.localeCompare(a));
+  rc.allDates = out; rc.allKey = key;
+  return out;
+}
+/** Jour d'une note du cache (31 derniers jours seulement : le reste vient de l'index). */
+function recentByFull(full) {
+  const d = fromYmd(todayStr());
+  for (let i = 0; i < 31; i++) { if (pathsFor(ymd(d)).full === full) return ymd(d); d.setDate(d.getDate() - 1); }
+  return null;
+}
 
 function recentDates() {
+  if (all()) return allDailyDates();
   const out = [], d = fromYmd(todayStr());
   for (let i = 0; i < rc.days; i++) { out.push(ymd(d)); d.setDate(d.getDate() - 1); }
   return out;
@@ -401,48 +447,67 @@ function templateFor(date, rel) {
   return daily.applyTemplate(c.text, fromYmd(date), { ...cfg(), title: rel.split('/').pop() });
 }
 
-/** Jours de la période, avec le texte connu sur le téléphone (note ouverte, brouillon ou cache). */
+/** Texte connu d'un jour : note ouverte, brouillon, puis cache ou index du coffre (le plus frais d'abord). */
+function textOf(full, rel) {
+  if (full === cur.full && cur.loaded) return fullText();
+  if (drafts[full]) return drafts[full].text;
+  const v = rc.vault?.get(rel.toLowerCase() + '.md'), c = cache[full];
+  if (all()) return v?.text ?? c?.text ?? null; // l'index vient d'être synchronisé
+  return c?.text ?? v?.text ?? null; // le cache vient d'être relu jour par jour
+}
+
+/** Jours de la période, avec leur texte et leur aperçu. */
 function recentEntries() {
   return recentDates().map(date => {
     const { rel, full } = pathsFor(date);
-    const text = full === cur.full && cur.loaded ? fullText() : (drafts[full]?.text ?? cache[full]?.text ?? null);
+    const text = textOf(full, rel);
     if (text == null) return { date, rel, full, known: false, empty: true };
-    return { date, rel, full, known: true, text, ...daily.digest(text, templateFor(date, rel)) };
+    let m = memo.get(date);
+    if (!m || m.text !== text) { m = { text, d: daily.digest(text, templateFor(date, rel)) }; memo.set(date, m); }
+    return { date, rel, full, known: true, text, ...m.d };
   });
 }
 
-/** Lit sur OneDrive les notes de la période (seules celles qui ont changé sont retéléchargées). */
+/** Met à jour les notes de la période : jour par jour sur OneDrive, ou index du coffre pour « Tout ». */
 export async function loadRecent({ force = false } = {}) {
-  if (!configured() || !auth.isLoggedIn() || rc.loading) return;
+  if (!configured() || rc.loading) return;
+  if (!rc.vault) { rc.vault = await ctx.noteTexts().catch(() => null); scheduleRecent(); }
+  if (!auth.isLoggedIn()) return;
   if (!force && Date.now() - rc.at < 120e3) return;
   rc.loading = true; rc.failed = false; renderRecent();
   await readTemplate().catch(() => '');
-  const todo = recentDates().map(d => pathsFor(d).full).filter(f => f !== cur.full);
   let stop = false, changed = false;
-  const worker = async () => {
-    while (todo.length && !stop) {
-      const full = todo.shift();
-      try {
-        const item = await graph.getItem(full);
-        if (!item) { if (cache[full]) { delete cache[full]; changed = true; } continue; }
-        const c = cache[full];
-        const text = c && c.eTag === item.eTag ? c.text : await graph.readItem(item);
-        cache[full] = { id: item.id, eTag: item.eTag, text, at: Date.now() };
-        if (!c || c.text !== text) { changed = true; scheduleRecent(); }
-      } catch (e) {
-        if (isNetErr(e) || e instanceof auth.NeedLogin) { stop = true; rc.failed = true; } else console.warn(full, e);
+  if (all()) {
+    try { await ctx.syncIndex(); } catch (e) { stop = true; rc.failed = true; }
+    rc.vault = await ctx.noteTexts().catch(() => rc.vault);
+    if (!navigator.onLine) { stop = true; rc.failed = true; }
+  } else {
+    const todo = recentDates().map(d => pathsFor(d).full).filter(f => f !== cur.full);
+    const worker = async () => {
+      while (todo.length && !stop) {
+        const full = todo.shift();
+        try {
+          const item = await graph.getItem(full);
+          if (!item) { if (cache[full]) { delete cache[full]; changed = true; } continue; }
+          const c = cache[full];
+          const text = c && c.eTag === item.eTag ? c.text : await graph.readItem(item);
+          cache[full] = { id: item.id, eTag: item.eTag, text, at: Date.now() };
+          if (!c || c.text !== text) { changed = true; scheduleRecent(); }
+        } catch (e) {
+          if (isNetErr(e) || e instanceof auth.NeedLogin) { stop = true; rc.failed = true; } else console.warn(full, e);
+        }
       }
-    }
-  };
-  await Promise.all([worker(), worker(), worker(), worker()]);
-  if (changed) saveCache();
+    };
+    await Promise.all([worker(), worker(), worker(), worker()]);
+    if (changed) saveCache();
+  }
   rc.loading = false;
   if (!stop) rc.at = Date.now();
   renderRecent();
-  if ($('#dlgReview').open) renderReview();
+  if ($('#dlgReview').open) renderReview({ keep: true });
 }
 
-const scheduleRecent = () => { clearTimeout(rcTimer); rcTimer = setTimeout(() => { renderRecent(); if ($('#dlgReview').open) renderReview(); }, 150); };
+const scheduleRecent = () => { clearTimeout(rcTimer); rcTimer = setTimeout(() => { renderRecent(); if ($('#dlgReview').open) renderReview({ keep: true }); }, 150); };
 
 /** Semaine (lundi) d'un jour, pour regrouper. */
 const mondayOf = date => { const d = fromYmd(date); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return ymd(d); };
@@ -450,12 +515,19 @@ function weekLabel(monday) {
   const diff = Math.round((fromYmd(mondayOf(todayStr())) - fromYmd(monday)) / 6048e5);
   if (diff === 0) return 'Cette semaine';
   if (diff === 1) return 'Semaine dernière';
-  return 'Semaine du ' + fmtDay(monday, { day: 'numeric', month: 'long' });
+  const sameYear = fromYmd(monday).getFullYear() === new Date().getFullYear();
+  return 'Semaine du ' + fmtDay(monday, sameYear ? { day: 'numeric', month: 'long' } : { day: 'numeric', month: 'long', year: 'numeric' });
 }
 function relDay(date) {
   const n = Math.round((fromYmd(todayStr()) - fromYmd(date)) / 864e5);
-  return n === 0 ? "Aujourd'hui" : n === 1 ? 'Hier' : `Il y a ${n} jours`;
+  if (n === 0) return "Aujourd'hui";
+  if (n === 1) return 'Hier';
+  if (n < 60) return `Il y a ${n} jours`;
+  if (n < 730) return `Il y a ${Math.round(n / 30.4)} mois`;
+  return `Il y a ${Math.floor(n / 365.25)} ans`;
 }
+const longDate = date => capFirst(fmtDay(date, fromYmd(date).getFullYear() === new Date().getFullYear()
+  ? { weekday: 'long', day: 'numeric', month: 'long' } : { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }));
 
 /** Lignes à montrer : les premières, ou celles qui contiennent le filtre (surligné). */
 function snippetLines(e, max) {
@@ -479,31 +551,34 @@ export function renderRecent() {
   const on = rcVisible();
   view.classList.toggle('rc-on', on);
   view.classList.toggle('rc-drawer', on && !wide());
-  const b = $('#btnRecent');
-  b.setAttribute('aria-pressed', String(on));
+  $('#btnRecent').setAttribute('aria-pressed', String(on));
   if (!on) return;
   $('#rcDays').value = String(rc.days);
-  const all = recentEntries();
-  const shown = all.filter(e => !e.empty && matches(e));
-  const written = all.filter(e => !e.empty).length;
+  const entries = recentEntries();
+  const shown = entries.filter(e => !e.empty && matches(e));
+  const written = entries.filter(e => !e.empty);
   let html = '', week = '';
-  for (const e of shown) {
+  for (const e of shown.slice(0, rc.limit)) {
     const w = mondayOf(e.date);
     if (w !== week) { week = w; html += `<div class="rc-week">${weekLabel(w)}</div>`; }
     const t = e.tasks.total ? `<span class="rc-tasks${e.tasks.done === e.tasks.total ? ' done' : ''}">☑ ${e.tasks.done}/${e.tasks.total}</span>` : '';
-    html += `<button type="button" class="rc-item${e.date === cur.date ? ' on' : ''}${e.date === todayStr() ? ' today' : ''}" data-date="${e.date}" title="${escH(capFirst(fmtDay(e.date, { weekday: 'long', day: 'numeric', month: 'long' })))}">
+    html += `<button type="button" class="rc-item${e.date === cur.date ? ' on' : ''}${e.date === todayStr() ? ' today' : ''}" data-date="${e.date}" title="${escH(longDate(e.date))}">
       <span class="rc-date"><small>${escH(fmtDay(e.date, { weekday: 'short' }).replace('.', ''))}</small><b>${fromYmd(e.date).getDate()}</b></span>
       <span class="rc-body"><span class="rc-snip">${snippetLines(e, 3)}</span>${t}</span></button>`;
   }
+  if (shown.length > rc.limit) html += `<button type="button" class="rc-more" id="rcMore">Voir plus (${shown.length - rc.limit} jours de plus)</button>`;
   if (!html) {
-    html = `<p class="rc-empty">${rc.q.trim() ? `Rien sur ${rc.days} jours ne contient « ${escH(rc.q.trim())} ».`
-      : rc.loading ? 'Chargement des notes…' : `Aucune note écrite ces ${rc.days} derniers jours.`}</p>`;
+    const q = rc.q.trim();
+    html = `<p class="rc-empty">${q ? `Aucun jour ${all() ? '' : `sur ${rc.days} `}ne contient « ${escH(q)} ».`
+      : rc.loading ? (all() ? 'Lecture du coffre…' : 'Chargement des notes…') : all() ? 'Aucune note du jour trouvée dans le coffre.' : `Aucune note écrite ces ${rc.days} derniers jours.`}</p>`;
   }
   $('#rcList').innerHTML = html;
-  const unknown = all.some(e => !e.known);
-  $('#rcState').textContent = rc.loading ? 'Mise à jour…'
-    : rc.failed ? (unknown ? 'Hors ligne : certains jours ne sont pas sur le téléphone.' : 'Hors ligne : notes gardées sur le téléphone.')
-    : `${written} jour${written > 1 ? 's' : ''} écrit${written > 1 ? 's' : ''} sur ${rc.days}`;
+  const n = written.length, s = n > 1 ? 's' : '';
+  const oldest = written.length ? written[written.length - 1].date : null;
+  $('#rcState').textContent = rc.loading ? (all() && !rc.vault?.size ? 'Lecture du coffre (la première fois, ça peut prendre un moment)…' : 'Mise à jour…')
+    : rc.failed ? 'Hors ligne : notes gardées sur le téléphone.'
+    : all() ? (oldest ? `${n} jour${s} écrit${s} depuis le ${fmtDay(oldest, { day: 'numeric', month: 'long', year: 'numeric' })}` : '')
+    : `${n} jour${s} écrit${s} sur ${rc.days}`;
 }
 
 function setRecentOpen(open) {
@@ -518,38 +593,55 @@ function setRecentOpen(open) {
 }
 export const toggleRecent = () => setRecentOpen(!rcVisible());
 
-/** Toutes les notes de la période, à la suite, en lecture. */
-function renderReview() {
+/** Toutes les notes de la période, à la suite, en lecture (rendues par paquets en défilant). */
+function renderReview({ keep = false } = {}) {
   const list = recentEntries().filter(e => !e.empty && matches(e));
   if (!rc.newestFirst) list.reverse();
   const q = rc.q.trim();
-  $('#rvTitle').textContent = `Relire · ${rc.days} derniers jours`;
+  $('#rvTitle').textContent = `Relire · ${periodLabel()}`;
   $('#rvState').textContent = (rc.loading ? 'Mise à jour… · ' : '') + `${list.length} note${list.length > 1 ? 's' : ''}` + (q ? ` contenant « ${q} »` : '');
   $('#rvOrder').title = rc.newestFirst ? "Plus récent d'abord (toucher pour inverser)" : "Plus ancien d'abord (toucher pour inverser)";
   $('#rvOrder').setAttribute('aria-label', $('#rvOrder').title);
   const box = $('#rvList');
+  const top = box.scrollTop, upTo = keep ? Math.max(rv.shown, RV_STEP) : RV_STEP;
+  rv.list = list; rv.shown = 0;
+  rv.obs?.disconnect();
   if (!list.length) { box.innerHTML = `<p class="rc-empty">${rc.loading ? 'Chargement des notes…' : 'Aucune note sur cette période.'}</p>`; return; }
-  box.innerHTML = list.map(e => {
+  box.innerHTML = '<div class="rv-end" aria-hidden="true"></div>';
+  appendReview(upTo);
+  if (keep) box.scrollTop = top;
+  rv.obs = new IntersectionObserver(es => { if (es.some(x => x.isIntersecting)) appendReview(RV_STEP); }, { root: box, rootMargin: '1200px 0px' });
+  rv.obs.observe(box.querySelector('.rv-end'));
+}
+function appendReview(n) {
+  const box = $('#rvList'), end = box.querySelector('.rv-end');
+  if (!end || rv.shown >= rv.list.length) return;
+  const part = rv.list.slice(rv.shown, rv.shown + n);
+  rv.shown += part.length;
+  const tmp = document.createElement('div');
+  tmp.innerHTML = part.map(e => {
     const { fm, body } = daily.splitRaw(e.text);
     const off = fm ? fm.split('\n').length - 1 : 0;
     return `<article class="rv-day" data-rel="${escH(e.rel)}">
-      <header class="rv-head"><button type="button" class="rv-date" data-date="${e.date}" title="Ouvrir ce jour">${escH(capFirst(fmtDay(e.date, { weekday: 'long', day: 'numeric', month: 'long' })))}</button>
+      <header class="rv-head"><button type="button" class="rv-date" data-date="${e.date}" title="Ouvrir ce jour">${escH(longDate(e.date))}</button>
       <span class="hint">${relDay(e.date)}</span></header>
       <div class="md rv-md">${renderMarkdown(body, off, { embeds: true })}</div></article>`;
   }).join('');
-  for (const cb of box.querySelectorAll('input[type=checkbox]')) cb.disabled = true;
-  for (const el of box.querySelectorAll('.embed')) {
+  for (const cb of tmp.querySelectorAll('input[type=checkbox]')) cb.disabled = true;
+  for (const el of tmp.querySelectorAll('.embed')) {
     const t = el.dataset.embed, w = parseInt(el.dataset.w, 10), rel = el.closest('.rv-day').dataset.rel;
     el.innerHTML = `<img alt=""${w ? ` style="width:${w}px"` : ''}>`;
     Promise.resolve(ctx.loadImage(t, rel)).then(u => { if (u) el.querySelector('img').src = u; else el.textContent = `⚠ ${t}`; }).catch(() => { el.textContent = `⚠ ${t}`; });
   }
+  end.before(...tmp.children);
+  end.textContent = rv.shown < rv.list.length ? '…' : '';
 }
 export function openReview() {
   if (!configured()) return;
   if (!wide() && rc.drawer) { rc.drawer = false; renderRecent(); history.replaceState(null, ''); } // le dialogue prend la place du panneau dans l'historique
-  renderReview();
   ctx.openDlg($('#dlgReview'));
   $('#rvList').scrollTop = 0;
+  renderReview();
   loadRecent();
 }
 
@@ -558,15 +650,16 @@ function initRecent() {
   $('#rcClose').onclick = () => setRecentOpen(false);
   $('#rcBackdrop').onclick = () => setRecentOpen(false);
   $('#rcReview').onclick = openReview;
-  $('#rcDays').onchange = e => { rc.days = +e.target.value; LS.set('nq.recentDays', rc.days); renderRecent(); loadRecent({ force: true }); };
-  $('#rcFilter').addEventListener('input', e => { rc.q = e.target.value; renderRecent(); });
+  $('#rcDays').onchange = e => { rc.days = +e.target.value; rc.limit = RC_STEP; LS.set('nq.recentDays', rc.days); renderRecent(); $('#rcList').scrollTop = 0; loadRecent({ force: true }); };
+  $('#rcFilter').addEventListener('input', e => { rc.q = e.target.value; rc.limit = RC_STEP; renderRecent(); });
   $('#rcList').addEventListener('click', e => {
+    if (e.target.closest('#rcMore')) { rc.limit += RC_STEP * 2; renderRecent(); return; }
     const it = e.target.closest('.rc-item');
     if (!it) return;
     if (!wide()) setRecentOpen(false);
     openDay(it.dataset.date);
   });
-  $('#rvOrder').onclick = () => { rc.newestFirst = !rc.newestFirst; LS.set('nq.reviewNewest', rc.newestFirst); renderReview(); $('#rvList').scrollTop = 0; };
+  $('#rvOrder').onclick = () => { rc.newestFirst = !rc.newestFirst; LS.set('nq.reviewNewest', rc.newestFirst); $('#rvList').scrollTop = 0; renderReview(); };
   $('#rvList').addEventListener('click', e => {
     const d = e.target.closest('.rv-date');
     const a = e.target.closest('a.wikilink');
@@ -575,6 +668,7 @@ function initRecent() {
     ctx.closeDlg($('#dlgReview'));
     if (d) openDay(d.dataset.date); else ctx.openLink(a.dataset.link);
   });
+  $('#dlgReview').addEventListener('close', () => { rv.obs?.disconnect(); $('#rvList').innerHTML = ''; });
   window.addEventListener('popstate', () => { if (rc.drawer && !history.state?.rc) { rc.drawer = false; renderRecent(); } });
   matchMedia('(min-width: 900px)').addEventListener('change', () => {
     if (rc.drawer) { rc.drawer = false; if (history.state?.rc) history.back(); }

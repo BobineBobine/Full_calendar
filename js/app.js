@@ -2156,6 +2156,8 @@ async function start() {
     onSelection: () => updateSelAsk(),
     suggest: q => vault.suggest(q),
     ensureIndex: () => vault.ensureIndex(),
+    syncIndex: () => vault.sync(),
+    noteTexts: () => vault.noteTexts(),
     linkExists: t => vault.linkExists(t),
     loadImage: (t, fromRel) => vault.imageURL(t, fromRel),
     attachFiles: (files, noteRel) => vault.attachFiles(files, noteRel),

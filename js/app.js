@@ -1944,7 +1944,7 @@ function wireUI() {
   $('#btnSearch').onclick = openSearch;
   $('#btnAssist').onclick = () => openAssist();
   $('#btnSync').onclick = () => {
-    if (currentView === 'notes') notes.refresh();
+    if (currentView === 'notes') { notes.refresh(); notes.loadRecent({ force: true }); }
     if (currentView === 'vault') vault.sync({ quiet: false }); else sync();
     loadAssist({ quiet: true });
   };

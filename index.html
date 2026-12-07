@@ -41,6 +41,8 @@
       <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></symbol>
       <symbol id="i-collapse" viewBox="0 0 24 24"><path d="m7 20 5-5 5 5M7 4l5 5 5-5"/></symbol>
       <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-5-5L5 21"/></symbol>
+      <symbol id="i-side" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16M5.5 8h1M5.5 11h1M5.5 14h1"/></symbol>
+      <symbol id="i-book" viewBox="0 0 24 24"><path d="M2 5a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H3a1 1 0 0 1-1-1z"/><path d="M22 5a1 1 0 0 0-1-1h-5a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h6a1 1 0 0 0 1-1z"/></symbol>
       <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></symbol>
     </defs>
   </svg>
@@ -63,12 +65,30 @@
   <main id="cal"></main>
   <main id="agenda" hidden></main>
   <main id="notesView" hidden>
-    <div class="nt-sub"><a id="ntPath" title="Ouvrir dans Obsidian"></a><span id="ntState"></span>
+    <div class="nt-sub"><button type="button" id="btnRecent" class="ib" aria-pressed="false" aria-label="Jours récents" title="Jours récents"><svg><use href="#i-side"/></svg></button><a id="ntPath" title="Ouvrir dans Obsidian"></a><span id="ntState"></span>
       <button type="button" id="ntImage" class="ib" title="Ajouter une image" aria-label="Ajouter une image"><svg><use href="#i-image"/></svg></button>
       <input type="file" id="ntFile" accept="image/*" multiple hidden></div>
-    <div id="ntMain">
-      <div id="editor" class="cm-host"></div>
-      <div id="preview" class="md" hidden></div>
+    <div id="ntBody">
+      <aside id="ntRecent" class="rc" aria-label="Jours récents">
+        <div class="rc-head">
+          <strong>Jours récents</strong>
+          <select id="rcDays" aria-label="Période affichée">
+            <option value="7">7 jours</option><option value="14">14 jours</option><option value="21">21 jours</option><option value="31">31 jours</option>
+          </select>
+          <button type="button" id="rcClose" class="ib" aria-label="Fermer"><svg><use href="#i-x"/></svg></button>
+        </div>
+        <div class="rc-tools">
+          <input id="rcFilter" type="search" placeholder="Filtrer ces jours…" autocomplete="off" aria-label="Filtrer les jours récents">
+          <button type="button" id="rcReview" class="rc-review" title="Lire toutes ces notes à la suite"><svg><use href="#i-book"/></svg>Tout relire</button>
+        </div>
+        <div id="rcList" class="rc-list"></div>
+        <p id="rcState" class="hint rc-state" role="status"></p>
+      </aside>
+      <div id="rcBackdrop" class="rc-backdrop"></div>
+      <div id="ntMain">
+        <div id="editor" class="cm-host"></div>
+        <div id="preview" class="md" hidden></div>
+      </div>
     </div>
     <div id="ntSetup" class="nt-setup" hidden>
       <p>Indique ton coffre Obsidian dans les réglages pour écrire dans ta note du jour.</p>
@@ -264,6 +284,16 @@
       <button type="button" data-sort="modified" aria-pressed="false">Récemment modifiés</button>
     </div>
     <div id="searchResults"></div>
+  </dialog>
+
+  <!-- Notes du jour : tout relire -->
+  <dialog id="dlgReview" class="fullscreen">
+    <div class="search-bar">
+      <button type="button" class="ib" data-close aria-label="Fermer"><svg><use href="#i-left"/></svg></button>
+      <div class="as-title"><strong id="rvTitle">Relire</strong><span id="rvState" class="hint"></span></div>
+      <button type="button" class="ib" id="rvOrder" aria-label="Ordre de lecture" title="Plus récent d'abord"><svg><use href="#i-collapse"/></svg></button>
+    </div>
+    <div id="rvList" class="rv"></div>
   </dialog>
 
   <!-- Assistant IA -->

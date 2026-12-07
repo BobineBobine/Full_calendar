@@ -5,10 +5,14 @@
 import {
   EditorState, EditorSelection, Prec, EditorView, keymap, Decoration, WidgetType, ViewPlugin,
   placeholder as placeholderExt, drawSelection, dropCursor, defaultKeymap, history, historyKeymap, indentWithTab,
-  syntaxTree, markdown, markdownLanguage, autocompletion, completionKeymap, acceptCompletion, StateEffect,
+  syntaxTree, markdown, markdownLanguage, autocompletion, completionKeymap, acceptCompletion, StateEffect, StateField,
 } from '../vendor/codemirror.min.js';
+import { renderTable, headingsOf, headingLinkText, findHeading } from './markdown.js';
 
 const refreshEffect = StateEffect.define();
+const focusEffect = StateEffect.define();
+const fold = s => String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+const escH = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 
 // ---------- Petits éléments affichés à la place du texte ----------
 class CheckboxWidget extends WidgetType {
@@ -46,7 +50,74 @@ class ImageWidget extends WidgetType {
   }
   ignoreEvent() { return false; }
 }
+class SepWidget extends WidgetType {
+  eq() { return true; }
+  toDOM() { const s = document.createElement('span'); s.className = 'cm-wikilink-sep'; s.textContent = ' › '; return s; }
+}
+/** Tableau Markdown affiché comme un vrai tableau ; toucher le tableau montre le texte pour le modifier. */
+class TableWidget extends WidgetType {
+  constructor(src) { super(); this.src = src; }
+  eq(o) { return o.src === this.src; }
+  toDOM() {
+    const d = document.createElement('div');
+    d.className = 'cm-table md';
+    d.innerHTML = renderTable(this.src.split('\n'));
+    return d;
+  }
+  ignoreEvent(e) { return e.type === 'scroll' || e.type === 'wheel' || e.type.startsWith('touch'); }
+}
+/** Citation ![[note#Titre]] affichée en place (texte de la note ou de la section). */
+class NoteEmbedWidget extends WidgetType {
+  constructor(target, load) { super(); this.target = target; this.load = load; }
+  eq(o) { return o.target === this.target; }
+  toDOM(view) {
+    const d = document.createElement('div');
+    d.className = 'cm-transclude md';
+    d.innerHTML = `<span class="hint">${escH(this.target)}…</span>`;
+    Promise.resolve(this.load(this.target)).then(h => {
+      d.innerHTML = h ?? `<span class="hint">⚠ ${escH(this.target)}</span>`;
+      view.requestMeasure();
+    }).catch(() => { d.innerHTML = `<span class="hint">⚠ ${escH(this.target)}</span>`; });
+    return d;
+  }
+  ignoreEvent() { return false; }
+}
 const IMG = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
+
+// ---------- Tableaux (décorations « bloc » : elles doivent venir d'un StateField) ----------
+function tableDecos(state, focused) {
+  const deco = [];
+  const sel = state.selection.ranges;
+  syntaxTree(state).iterate({
+    enter: n => {
+      if (n.name === 'Table') {
+        const from = state.doc.lineAt(n.from).from, to = state.doc.lineAt(n.to).to;
+        const editing = focused && sel.some(r => r.to >= from && r.from <= to);
+        if (!editing) deco.push(Decoration.replace({ widget: new TableWidget(state.sliceDoc(from, to)), block: true }).range(from, to));
+        return false;
+      }
+      if (/Code|Comment|HTML/.test(n.name)) return false;
+      return undefined;
+    },
+  });
+  return Decoration.set(deco, true);
+}
+const tablesField = StateField.define({
+  create: s => ({ focused: false, deco: tableDecos(s, false) }),
+  update(v, tr) {
+    let focused = v.focused;
+    for (const e of tr.effects) if (e.is(focusEffect)) focused = e.value;
+    if (focused !== v.focused || tr.docChanged || (focused && tr.selection) || syntaxTree(tr.state) !== syntaxTree(tr.startState)) {
+      return { focused, deco: tableDecos(tr.state, focused) };
+    }
+    return v;
+  },
+  provide: f => EditorView.decorations.from(f, v => v.deco),
+});
+// Signale au StateField quand l'éditeur prend ou perd le focus (tableau montré en texte seulement pendant la modification)
+const focusTracker = ViewPlugin.fromClass(class {
+  update(u) { if (u.focusChanged) { const f = u.view.hasFocus; queueMicrotask(() => u.view.dispatch({ effects: focusEffect.of(f) })); } }
+});
 
 // ---------- Décorations ----------
 function buildDecorations(view, o) {
@@ -168,18 +239,27 @@ function buildDecorations(view, o) {
         if (inCode(s)) continue;
         if (m[2] !== undefined) {
           const [target, alias] = m[2].split('|');
-          if (m[1]) { // ![[image]] / ![[note]]
+          if (m[1]) { // ![[image]] / ![[note]] / ![[note#Titre]]
             if (!act && IMG.test(target.trim())) {
               const w = parseInt(alias, 10);
               deco.push(Decoration.replace({ widget: new ImageWidget(target.trim(), w || 0, o.loadImage) }).range(s, e));
+            } else if (!act && o.loadEmbed && !IMG.test(target.trim().split('#')[0])) {
+              deco.push(Decoration.replace({ widget: new NoteEmbedWidget(m[2], o.loadEmbed) }).range(s, e));
             } else mark(s, e, 'cm-embed-src');
             continue;
           }
           if (act) { mark(s, e, 'cm-wikilink-src'); continue; }
-          const missing = o.linkExists && !o.linkExists(target.trim());
+          const missing = o.linkExists && !target.trim().startsWith('#') && !o.linkExists(target.trim().split('#')[0]);
           const textFrom = alias !== undefined ? s + 2 + target.length + 1 : s + 2;
           hide(s, textFrom);
           mark(textFrom, textFrom + (alias !== undefined ? alias.length : target.length), 'cm-wikilink' + (missing ? ' missing' : ''), { 'data-link': target.trim() });
+          if (alias === undefined) { // [[note#Titre]] affiché « note › Titre », [[#Titre]] affiché « Titre »
+            for (const h of target.matchAll(/#\^?/g)) {
+              const hs = textFrom + h.index, he = hs + h[0].length;
+              if (h.index === 0) hide(hs, he);
+              else deco.push(Decoration.replace({ widget: new SepWidget() }).range(hs, he));
+            }
+          }
           hide(e - 2, e);
         } else if (m[3] !== undefined) {
           mark(s, e, 'cm-highlight');
@@ -236,6 +316,25 @@ export function createEditor(parent, o = {}) {
     const options = o.suggest(m.text.slice(2)).map(s => ({ label: s.label, detail: s.hint || '', apply: s.insert + (after === ']]' ? '' : ']]'), type: 'text' }));
     return options.length ? { from: m.from + 2, options, filter: false } : null;
   };
+  // [[note#… ou [[#… : titres de la note visée (ou de la note ouverte)
+  const headingSource = async cx => {
+    const m = cx.matchBefore(/!?\[\[[^[\]\n|#]*#[^[\]\n|]*/);
+    if (!m) return null;
+    const open = m.text.indexOf('[[') + 2;
+    const inner = m.text.slice(open);
+    const target = inner.slice(0, inner.indexOf('#'));
+    const rest = inner.slice(target.length + 1);
+    if (rest.startsWith('^')) return null;
+    const q = rest.slice(rest.lastIndexOf('#') + 1);
+    const list = target.trim()
+      ? (o.headings ? await o.headings(target.trim()) : [])
+      : headingsOf(cx.state.doc.toString()).map(h => ({ text: headingLinkText(h.text), level: h.level }));
+    const fq = fold(q.trim());
+    const after = cx.state.sliceDoc(cx.pos, cx.pos + 2);
+    const options = list.filter(h => h.text && (!fq || fold(h.text).includes(fq)))
+      .map(h => ({ label: h.text, detail: 'H' + h.level, apply: h.text + (after === ']]' ? '' : ']]'), type: 'text' }));
+    return options.length ? { from: cx.pos - q.length, options, filter: false } : null;
+  };
   const insertFiles = async (files, at) => {
     if (!o.onFiles) return;
     let md = await o.onFiles(files);
@@ -257,7 +356,7 @@ export function createEditor(parent, o = {}) {
         dropCursor(),
         EditorView.lineWrapping,
         markdown({ base: markdownLanguage, addKeymap: true }),
-        autocompletion({ override: [linkSource], icons: false, activateOnTyping: true }),
+        autocompletion({ override: [headingSource, linkSource], icons: false, activateOnTyping: true }),
         Prec.high(keymap.of([
           { key: 'Mod-b', run: wrap('**') },
           { key: 'Mod-i', run: wrap('*') },
@@ -268,6 +367,8 @@ export function createEditor(parent, o = {}) {
         keymap.of([...defaultKeymap, ...historyKeymap, indentWithTab]),
         placeholderExt(o.placeholder || 'Écris ici…'),
         livePreview(o),
+        tablesField,
+        focusTracker,
         EditorView.contentAttributes.of({ spellcheck: 'true', autocapitalize: 'sentences', autocorrect: 'on' }),
         EditorView.updateListener.of(u => { if (u.docChanged && !silent && o.onChange) o.onChange(u.state.doc.toString()); }),
         EditorView.domEventHandlers({
@@ -280,11 +381,11 @@ export function createEditor(parent, o = {}) {
               v.dispatch({ changes: { from: p + 1, to: p + 2, insert: /x/i.test(cur) ? ' ' : 'x' } });
               return true;
             }
-            const a = e.target.closest?.('.cm-wikilink[data-link], .cm-link[data-href]');
+            const a = e.target.closest?.('.cm-wikilink[data-link], .cm-link[data-href], a.wikilink[data-link], .cm-table a[href], .cm-transclude a[href]');
             if (a && e.button === 0) {
               e.preventDefault();
               if (a.dataset.link) o.onLink?.(a.dataset.link);
-              else window.open(a.dataset.href, '_blank', 'noopener');
+              else window.open(a.dataset.href || a.href, '_blank', 'noopener');
               return true;
             }
             return false;
@@ -341,6 +442,19 @@ export function createEditor(parent, o = {}) {
       view.focus();
     },
     insertFiles,
+    /** Fait défiler jusqu'au titre « section » (sans déplacer le curseur). Renvoie false s'il n'existe pas. */
+    scrollToHeading(section) {
+      const h = findHeading(view.state.doc.toString(), section);
+      if (!h) return false;
+      const pos = view.state.doc.line(h.line + 1).from;
+      view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: 24 }) });
+      requestAnimationFrame(() => {
+        const el = view.domAtPos(pos).node;
+        const line = (el.nodeType === 1 ? el : el.parentElement)?.closest('.cm-line');
+        if (line) { line.classList.remove('cm-flash'); void line.offsetWidth; line.classList.add('cm-flash'); setTimeout(() => line.classList.remove('cm-flash'), 1600); }
+      });
+      return true;
+    },
     /** Recalcule la mise en forme (ex. liens existants une fois le coffre chargé). */
     refresh() { view.dispatch({ effects: refreshEffect.of(null) }); },
     set hidden(v) { parent.hidden = v; },

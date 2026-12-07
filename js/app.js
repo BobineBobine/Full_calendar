@@ -2157,6 +2157,8 @@ async function start() {
     suggest: q => vault.suggest(q),
     ensureIndex: () => vault.ensureIndex(),
     syncIndex: () => vault.sync(),
+    headings: (t, fromRel) => vault.headings(t, fromRel),
+    embedNote: (t, fromRel) => vault.embedHTML(t, fromRel),
     noteTexts: () => vault.noteTexts(),
     linkExists: t => vault.linkExists(t),
     loadImage: (t, fromRel) => vault.imageURL(t, fromRel),

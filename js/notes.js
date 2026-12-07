@@ -4,7 +4,7 @@
 import * as auth from './auth.js';
 import * as graph from './graph.js';
 import * as daily from './daily.js';
-import { renderMarkdown, toggleTask } from './markdown.js';
+import { renderMarkdown, toggleTask, headingElement } from './markdown.js';
 import { createEditor } from './editor.js';
 
 const LS = {
@@ -299,15 +299,40 @@ function askConflict() {
 }
 
 // ---------- Lecture / écriture ----------
+const IMG = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
+/** ![[image]] ou ![[note#Titre]] dans un aperçu : image, ou texte de la note / section citée. */
+function fillEmbeds(box, relOf) {
+  for (const el of box.querySelectorAll('.embed')) {
+    const t = el.dataset.embed, w = parseInt(el.dataset.w, 10), rel = relOf(el);
+    const bad = () => { el.textContent = `⚠ ${t}`; };
+    if (!IMG.test(t.split('#')[0].trim())) {
+      el.classList.add('embed-note');
+      Promise.resolve(ctx.embedNote(t, rel + '.md')).then(h => { if (h) el.innerHTML = h; else bad(); }).catch(bad);
+      continue;
+    }
+    el.innerHTML = `<img alt=""${w ? ` style="width:${w}px"` : ''}>`;
+    Promise.resolve(ctx.loadImage(t, rel)).then(u => { if (u) el.querySelector('img').src = u; else bad(); }).catch(bad);
+  }
+}
 function renderPreview() {
   const body = ed.value;
   const off = cur.fm ? cur.fm.split('\n').length - 1 : 0;
   $('#preview').innerHTML = body.trim() ? renderMarkdown(body, off, { embeds: true }) : '<p class="hint">Note vide.</p>';
-  for (const el of $('#preview').querySelectorAll('.embed')) {
-    const t = el.dataset.embed, w = parseInt(el.dataset.w, 10);
-    el.innerHTML = `<img alt=""${w ? ` style="width:${w}px"` : ''}>`;
-    Promise.resolve(ctx.loadImage(t, cur.rel)).then(u => { if (u) el.querySelector('img').src = u; else el.textContent = `⚠ ${t}`; }).catch(() => { el.textContent = `⚠ ${t}`; });
-  }
+  fillEmbeds($('#preview'), () => cur.rel);
+}
+/** [[#Titre]] : va au titre dans la note du jour (lecture ou modification). */
+function goToSection(section) {
+  if (mode === 'read') {
+    const h = headingElement($('#preview'), ed.value, section);
+    if (h) { h.scrollIntoView({ block: 'start', behavior: 'smooth' }); h.classList.remove('flash'); void h.offsetWidth; h.classList.add('flash'); return; }
+  } else if (ed.scrollToHeading(section)) return;
+  ctx.toast(`Section « ${section} » introuvable`);
+}
+/** Lien cliqué dans la note du jour : titre de cette note, sinon ouverture dans le Coffre. */
+function followLink(target) {
+  const t = target.split('|')[0];
+  if (t.startsWith('#')) { goToSection(t.slice(1).replace(/^\^/, '')); return; }
+  ctx.openLink(target);
 }
 function setMode(m, { focus = true } = {}) {
   mode = m; LS.set('nq.mode', m);
@@ -628,11 +653,7 @@ function appendReview(n) {
       <div class="md rv-md">${renderMarkdown(body, off, { embeds: true })}</div></article>`;
   }).join('');
   for (const cb of tmp.querySelectorAll('input[type=checkbox]')) cb.disabled = true;
-  for (const el of tmp.querySelectorAll('.embed')) {
-    const t = el.dataset.embed, w = parseInt(el.dataset.w, 10), rel = el.closest('.rv-day').dataset.rel;
-    el.innerHTML = `<img alt=""${w ? ` style="width:${w}px"` : ''}>`;
-    Promise.resolve(ctx.loadImage(t, rel)).then(u => { if (u) el.querySelector('img').src = u; else el.textContent = `⚠ ${t}`; }).catch(() => { el.textContent = `⚠ ${t}`; });
-  }
+  fillEmbeds(tmp, el => el.closest('.rv-day').dataset.rel);
   end.before(...tmp.children);
   end.textContent = rv.shown < rv.list.length ? '…' : '';
 }
@@ -666,7 +687,13 @@ function initRecent() {
     if (!d && !a) return;
     e.preventDefault();
     ctx.closeDlg($('#dlgReview'));
-    if (d) openDay(d.dataset.date); else ctx.openLink(a.dataset.link);
+    if (d) { openDay(d.dataset.date); return; }
+    if (a.dataset.link.startsWith('#')) { // titre de la note du jour où se trouve le lien
+      const day = a.closest('.rv-day')?.querySelector('.rv-date')?.dataset.date;
+      if (day) openDay(day).then(() => requestAnimationFrame(() => followLink(a.dataset.link)));
+      return;
+    }
+    ctx.openLink(a.dataset.link);
   });
   $('#dlgReview').addEventListener('close', () => { rv.obs?.disconnect(); $('#rvList').innerHTML = ''; });
   window.addEventListener('popstate', () => { if (rc.drawer && !history.state?.rc) { rc.drawer = false; renderRecent(); } });
@@ -741,7 +768,9 @@ export function init(c) {
     onChange: () => onInput(),
     suggest: q => ctx.suggest(q),
     linkExists: t => ctx.linkExists(t),
-    onLink: t => ctx.openLink(t),
+    onLink: t => followLink(t),
+    headings: t => ctx.headings(t, cur.rel + '.md'),
+    loadEmbed: t => ctx.embedNote(t, cur.rel + '.md'),
     loadImage: t => ctx.loadImage(t, cur.rel),
     onFiles: files => ctx.attachFiles(files, cur.rel + '.md'),
   });
@@ -759,7 +788,7 @@ export function init(c) {
     const a = e.target.closest('a.wikilink');
     if (!a) return;
     e.preventDefault();
-    ctx.openLink(a.dataset.link);
+    followLink(a.dataset.link);
   });
   $('#preview').addEventListener('change', e => {
     const cb = e.target.closest('input[type=checkbox][data-line]');

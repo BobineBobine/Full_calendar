@@ -47,3 +47,19 @@ assert.deepEqual(daily.splitRaw(note), { fm: '---\ntags: [journal]\n---\n', body
 assert.deepEqual(daily.splitRaw('pas de fm'), { fm: '', body: 'pas de fm' });
 
 console.log('daily : OK');
+
+// Aperçus des jours récents
+assert.equal(daily.plainLine('## Réunion **projet** [[Clients/Dupont|Dupont]]'), 'Réunion projet Dupont');
+assert.equal(daily.plainLine('- [x] Appeler [la banque](https://x.fr) ==vite=='), 'Appeler la banque vite');
+assert.equal(daily.plainLine('> une _idée_ ![[photo.png|200]]'), 'une idée 🖼');
+assert.equal(daily.plainLine('1. [[Note#Titre]] et `code`'), 'Note et code');
+const tplDay = '---\ntags: [jour]\n---\n# 2026-11-26\n## Tâches\n- [ ] \n## Notes\n';
+let g = daily.digest(tplDay, tplDay);
+assert.equal(g.empty, true);
+g = daily.digest('---\ntags: [jour]\n---\n# 2026-11-26\n## Tâches\n- [ ] \n- [x] Envoyer le devis\n- [ ] Relancer Paul\n## Notes\nIdée **forte**\n\n---\n-\n', tplDay);
+assert.equal(g.empty, false);
+assert.deepEqual(g.lines.map(l => l.text), ['Envoyer le devis', 'Relancer Paul', 'Idée forte']);
+assert.deepEqual(g.tasks, { done: 1, total: 2 });
+g = daily.digest('## Perso\n```\nnpm i\n```\n');
+assert.deepEqual(g.lines, [{ text: 'Perso', heading: true }, { text: 'npm i', heading: false }]);
+assert.equal(daily.fold('Éléphant Ça'), 'elephant ca');

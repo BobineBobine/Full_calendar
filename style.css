@@ -509,11 +509,65 @@ body.view-vault #btnToday { display: none; }
 #ntState.dirty { color: var(--accent); }
 #ntState.offline, #ntState.error { color: var(--danger); }
 
-#ntMain { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 8px; }
+#ntMain { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; padding: 0 8px; }
 #editor { flex: 1; min-height: 0; display: flex; flex-direction: column; font-size: var(--note-fs, 1.05rem); }
 #editor .cm-content { padding: 8px 6px 30vh; }
 #preview { flex: 1; min-height: 0; overflow-y: auto; margin: 0; background: transparent; padding: 8px 6px 30vh; font-size: var(--note-fs, 1.05rem); }
 #preview h3 { font-size: 1.3em; } #preview h4 { font-size: 1.15em; } #preview h5, #preview h6 { font-size: 1.02em; }
+/* Jours récents : panneau à gauche de la note (grand écran) ou tiroir par-dessus (téléphone) */
+#ntBody { flex: 1; min-height: 0; display: flex; position: relative; }
+.nt-sub #btnRecent[aria-pressed="true"] { color: var(--accent); }
+.rc { display: none; width: 300px; flex: none; flex-direction: column; min-height: 0; background: var(--surface); border-right: 1px solid var(--border); border-top: 1px solid var(--border); }
+#notesView.rc-on .rc { display: flex; }
+.rc-head { display: flex; align-items: center; gap: 6px; padding: 8px 6px 4px 12px; }
+.rc-head strong { flex: 1; font-size: .95rem; }
+.rc-head select { width: auto; min-height: 32px; padding: 4px 8px; font-size: .82rem; background: var(--bg); }
+.rc-head .ib { width: 34px; height: 34px; color: var(--muted); display: none; }
+.rc-tools { display: flex; gap: 6px; padding: 4px 8px 8px; }
+.rc-tools input { flex: 1; min-width: 0; min-height: 36px !important; padding: 6px 10px !important; font-size: .88rem; background: var(--bg) !important; }
+.rc-review { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 10px; border: 0; border-radius: 10px; background: var(--accent-soft); color: var(--fg); font-size: .82rem; font-weight: 650; white-space: nowrap; }
+.rc-review svg { width: 16px; height: 16px; color: var(--accent); }
+.rc-list { flex: 1; min-height: 0; overflow-y: auto; padding: 0 6px 12px; }
+.rc-week { position: sticky; top: 0; z-index: 1; background: var(--surface); margin: 0; padding: 10px 8px 4px; font-size: .72rem; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.rc-item { display: flex; gap: 10px; width: 100%; text-align: left; border: 0; background: transparent; padding: 8px; border-radius: 10px; min-height: 0; color: var(--fg); cursor: pointer; }
+.rc-item:hover { background: var(--surface2); }
+.rc-item.on { background: var(--accent-soft); }
+.rc-date { flex: none; width: 34px; display: flex; flex-direction: column; align-items: center; line-height: 1.1; padding-top: 1px; }
+.rc-date small { font-size: .66rem; font-weight: 700; color: var(--muted); text-transform: uppercase; }
+.rc-date b { font-size: 1.15rem; }
+.rc-item.today .rc-date b { color: var(--accent); }
+.rc-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.rc-snip { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; font-size: .84rem; line-height: 1.35; color: var(--fg); overflow-wrap: anywhere; }
+.rc-snip > span { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.rc-snip > span.h { font-weight: 650; }
+.rc-snip > span:not(.h) { color: var(--muted); }
+.rc-snip > span:first-child:not(.h) { color: var(--fg); }
+.rc-snip mark { background: rgba(255, 208, 0, .4); color: inherit; border-radius: 2px; }
+.rc-tasks { font-size: .72rem; font-weight: 600; color: var(--muted); }
+.rc-tasks.done { color: var(--accent); }
+.rc-empty { padding: 16px 10px; margin: 0; font-size: .85rem; color: var(--muted); }
+.rc-state { padding: 6px 14px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); font-size: .74rem; }
+.rc-backdrop { display: none; }
+@media (max-width: 899px) {
+  .rc { position: absolute; inset: 0 auto 0 0; width: min(340px, 88vw); z-index: 8; box-shadow: var(--shadow); border-right: 0; background: var(--bg); }
+  .rc-week { background: var(--bg); }
+  .rc-head .ib { display: inline-flex; align-items: center; justify-content: center; }
+  #notesView.rc-on .rc-backdrop { display: block; position: absolute; inset: 0; z-index: 7; background: rgba(10, 12, 16, .35); }
+  #notesView.rc-drawer .rc { animation: rcIn .18s cubic-bezier(.2, .9, .3, 1); }
+}
+@keyframes rcIn { from { transform: translateX(-24px); opacity: .4; } }
+
+/* Tout relire : les notes de la période à la suite */
+.rv { flex: 1; min-height: 0; overflow-y: auto; padding: 0 max(14px, calc((100% - 760px) / 2)) 30vh; }
+.rv-day { padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+.rv-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: baseline; gap: 10px; padding: 14px 2px 6px; background: var(--bg); }
+.rv-date { border: 0; background: none; padding: 0; min-height: 0; font-size: 1.15rem; font-weight: 750; color: var(--fg); letter-spacing: -.01em; cursor: pointer; text-align: left; }
+.rv-date:hover { color: var(--accent); text-decoration: underline; }
+.rv-head .hint { white-space: nowrap; }
+.rv-md { margin: 0; padding: 4px 2px 0; background: transparent; font-size: var(--note-fs, 1rem); line-height: 1.6; }
+.rv-md h3 { font-size: 1.2em; } .rv-md h4 { font-size: 1.08em; }
+.rv-md img { max-width: 100%; border-radius: 8px; }
+
 .nt-setup { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; text-align: center; color: var(--muted); }
 
 #btnMode[aria-pressed="true"] { color: var(--accent); }
@@ -668,8 +722,9 @@ input.cm-task { width: 1.05em; height: 1.05em; margin: 0 .35em 0 .1em; vertical-
 .cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--accent-soft) !important; color: var(--fg) !important; }
 .cm-completionLabel { font-weight: 600; }
 .cm-completionDetail { margin: 0 !important; font-style: normal !important; color: var(--muted); font-size: .76rem; }
-.nt-sub #ntImage { width: 28px; height: 28px; color: var(--muted); }
-.nt-sub #ntImage svg { width: 18px; height: 18px; }
+.nt-sub #ntImage, .nt-sub #btnRecent { width: 28px; height: 28px; color: var(--muted); flex: none; }
+.nt-sub #ntImage svg, .nt-sub #btnRecent svg { width: 18px; height: 18px; }
+.nt-sub #btnRecent { margin-left: -6px; }
 
 /* ---- Agenda : événements simultanés côte à côte ---- */
 .ag-row { display: flex; gap: 6px; min-width: 0; }

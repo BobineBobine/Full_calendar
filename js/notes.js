@@ -17,7 +17,7 @@ const ymd = d => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())
 const fromYmd = s => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d, 12); };
 const todayStr = () => ymd(new Date());
 const SAVE_DELAY = 1200;
-const KEEP_CACHE = 21; // notes gardées sur le téléphone pour l'ouverture hors ligne
+const KEEP_CACHE = 40; // notes gardées sur le téléphone (ouverture hors ligne, jours récents)
 
 let ctx = null; // fourni par app.js : settings(), patchSettings(), toast(), banner(), handleError(), openDlg(), closeDlg(), setTitle(), onSelection()
 const S = () => ctx.settings();
@@ -121,7 +121,9 @@ export async function openDay(dateStr, { follow = dateStr === todayStr() } = {})
   showText(dr ? dr.text : (c ? c.text : ''));
   if (dr) setState('dirty', 'Pas encore envoyé'); else setState('', c ? '' : '…');
   cur.loaded = true;
+  renderRecent();
   await refresh();
+  renderRecent();
 }
 
 /** Relit la note sur OneDrive (sauf si tu as des modifications pas encore enregistrées). */
@@ -167,6 +169,7 @@ function onInput() {
   saveDrafts();
   setState('dirty', 'Modifié');
   scheduleSave();
+  clearTimeout(rcTimer); rcTimer = setTimeout(renderRecent, 600);
 }
 function scheduleSave(ms = SAVE_DELAY) { clearTimeout(saveTimer); saveTimer = setTimeout(() => { saveNow(); }, ms); }
 export async function flush() { clearTimeout(saveTimer); if (drafts[cur.full]) await saveNow(); else if (saving) await saving; }
@@ -368,6 +371,217 @@ function ensureReady() {
   return ready;
 }
 
+// ---------- Jours récents (panneau latéral) et « Tout relire » ----------
+const RC_DAYS = [7, 14, 21, 31];
+const rc = {
+  days: RC_DAYS.includes(LS.get('nq.recentDays', 21)) ? LS.get('nq.recentDays', 21) : 21,
+  pinned: LS.get('nq.recentOpen', true), // grand écran : panneau affiché à côté de la note
+  drawer: false, // petit écran : panneau ouvert par-dessus la note
+  q: '', loading: false, at: 0, failed: false,
+  newestFirst: LS.get('nq.reviewNewest', true),
+};
+let rcTimer = null;
+const wide = () => matchMedia('(min-width: 900px)').matches;
+const rcVisible = () => active && configured() && (wide() ? rc.pinned : rc.drawer);
+const capFirst = s => s.charAt(0).toUpperCase() + s.slice(1);
+const fmtDay = (d, o) => new Intl.DateTimeFormat('fr-FR', o).format(fromYmd(d));
+const escH = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function recentDates() {
+  const out = [], d = fromYmd(todayStr());
+  for (let i = 0; i < rc.days; i++) { out.push(ymd(d)); d.setDate(d.getDate() - 1); }
+  return out;
+}
+
+/** Modèle appliqué à un jour (ses lignes ne comptent pas comme du contenu). */
+function templateFor(date, rel) {
+  const file = daily.templateFile(cfg().template);
+  const c = file ? LS.get('nq.tpl', null) : null;
+  if (!c || c.file !== file) return '';
+  return daily.applyTemplate(c.text, fromYmd(date), { ...cfg(), title: rel.split('/').pop() });
+}
+
+/** Jours de la période, avec le texte connu sur le téléphone (note ouverte, brouillon ou cache). */
+function recentEntries() {
+  return recentDates().map(date => {
+    const { rel, full } = pathsFor(date);
+    const text = full === cur.full && cur.loaded ? fullText() : (drafts[full]?.text ?? cache[full]?.text ?? null);
+    if (text == null) return { date, rel, full, known: false, empty: true };
+    return { date, rel, full, known: true, text, ...daily.digest(text, templateFor(date, rel)) };
+  });
+}
+
+/** Lit sur OneDrive les notes de la période (seules celles qui ont changé sont retéléchargées). */
+export async function loadRecent({ force = false } = {}) {
+  if (!configured() || !auth.isLoggedIn() || rc.loading) return;
+  if (!force && Date.now() - rc.at < 120e3) return;
+  rc.loading = true; rc.failed = false; renderRecent();
+  await readTemplate().catch(() => '');
+  const todo = recentDates().map(d => pathsFor(d).full).filter(f => f !== cur.full);
+  let stop = false, changed = false;
+  const worker = async () => {
+    while (todo.length && !stop) {
+      const full = todo.shift();
+      try {
+        const item = await graph.getItem(full);
+        if (!item) { if (cache[full]) { delete cache[full]; changed = true; } continue; }
+        const c = cache[full];
+        const text = c && c.eTag === item.eTag ? c.text : await graph.readItem(item);
+        cache[full] = { id: item.id, eTag: item.eTag, text, at: Date.now() };
+        if (!c || c.text !== text) { changed = true; scheduleRecent(); }
+      } catch (e) {
+        if (isNetErr(e) || e instanceof auth.NeedLogin) { stop = true; rc.failed = true; } else console.warn(full, e);
+      }
+    }
+  };
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  if (changed) saveCache();
+  rc.loading = false;
+  if (!stop) rc.at = Date.now();
+  renderRecent();
+  if ($('#dlgReview').open) renderReview();
+}
+
+const scheduleRecent = () => { clearTimeout(rcTimer); rcTimer = setTimeout(() => { renderRecent(); if ($('#dlgReview').open) renderReview(); }, 150); };
+
+/** Semaine (lundi) d'un jour, pour regrouper. */
+const mondayOf = date => { const d = fromYmd(date); d.setDate(d.getDate() - ((d.getDay() + 6) % 7)); return ymd(d); };
+function weekLabel(monday) {
+  const diff = Math.round((fromYmd(mondayOf(todayStr())) - fromYmd(monday)) / 6048e5);
+  if (diff === 0) return 'Cette semaine';
+  if (diff === 1) return 'Semaine dernière';
+  return 'Semaine du ' + fmtDay(monday, { day: 'numeric', month: 'long' });
+}
+function relDay(date) {
+  const n = Math.round((fromYmd(todayStr()) - fromYmd(date)) / 864e5);
+  return n === 0 ? "Aujourd'hui" : n === 1 ? 'Hier' : `Il y a ${n} jours`;
+}
+
+/** Lignes à montrer : les premières, ou celles qui contiennent le filtre (surligné). */
+function snippetLines(e, max) {
+  const q = daily.fold(rc.q.trim());
+  let lines = e.lines;
+  if (q) lines = lines.filter(l => daily.fold(l.text).includes(q));
+  return lines.slice(0, max).map(l => {
+    let h = escH(l.text);
+    if (q) {
+      const f = daily.fold(l.text), i = f.indexOf(q);
+      if (i >= 0 && f.length === l.text.length) h = escH(l.text.slice(0, i)) + '<mark>' + escH(l.text.slice(i, i + q.length)) + '</mark>' + escH(l.text.slice(i + q.length));
+    }
+    return `<span class="${l.heading ? 'h' : ''}">${h}</span>`;
+  }).join('');
+}
+const matches = e => !rc.q.trim() || daily.fold(e.text).includes(daily.fold(rc.q.trim()));
+
+export function renderRecent() {
+  const view = $('#notesView');
+  if (!view) return;
+  const on = rcVisible();
+  view.classList.toggle('rc-on', on);
+  view.classList.toggle('rc-drawer', on && !wide());
+  const b = $('#btnRecent');
+  b.setAttribute('aria-pressed', String(on));
+  if (!on) return;
+  $('#rcDays').value = String(rc.days);
+  const all = recentEntries();
+  const shown = all.filter(e => !e.empty && matches(e));
+  const written = all.filter(e => !e.empty).length;
+  let html = '', week = '';
+  for (const e of shown) {
+    const w = mondayOf(e.date);
+    if (w !== week) { week = w; html += `<div class="rc-week">${weekLabel(w)}</div>`; }
+    const t = e.tasks.total ? `<span class="rc-tasks${e.tasks.done === e.tasks.total ? ' done' : ''}">☑ ${e.tasks.done}/${e.tasks.total}</span>` : '';
+    html += `<button type="button" class="rc-item${e.date === cur.date ? ' on' : ''}${e.date === todayStr() ? ' today' : ''}" data-date="${e.date}" title="${escH(capFirst(fmtDay(e.date, { weekday: 'long', day: 'numeric', month: 'long' })))}">
+      <span class="rc-date"><small>${escH(fmtDay(e.date, { weekday: 'short' }).replace('.', ''))}</small><b>${fromYmd(e.date).getDate()}</b></span>
+      <span class="rc-body"><span class="rc-snip">${snippetLines(e, 3)}</span>${t}</span></button>`;
+  }
+  if (!html) {
+    html = `<p class="rc-empty">${rc.q.trim() ? `Rien sur ${rc.days} jours ne contient « ${escH(rc.q.trim())} ».`
+      : rc.loading ? 'Chargement des notes…' : `Aucune note écrite ces ${rc.days} derniers jours.`}</p>`;
+  }
+  $('#rcList').innerHTML = html;
+  const unknown = all.some(e => !e.known);
+  $('#rcState').textContent = rc.loading ? 'Mise à jour…'
+    : rc.failed ? (unknown ? 'Hors ligne : certains jours ne sont pas sur le téléphone.' : 'Hors ligne : notes gardées sur le téléphone.')
+    : `${written} jour${written > 1 ? 's' : ''} écrit${written > 1 ? 's' : ''} sur ${rc.days}`;
+}
+
+function setRecentOpen(open) {
+  if (wide()) { rc.pinned = open; LS.set('nq.recentOpen', open); }
+  else if (open !== rc.drawer) {
+    rc.drawer = open;
+    if (open) history.pushState({ rc: 1 }, '');
+    else if (history.state?.rc) history.back();
+  }
+  renderRecent();
+  if (open) loadRecent();
+}
+export const toggleRecent = () => setRecentOpen(!rcVisible());
+
+/** Toutes les notes de la période, à la suite, en lecture. */
+function renderReview() {
+  const list = recentEntries().filter(e => !e.empty && matches(e));
+  if (!rc.newestFirst) list.reverse();
+  const q = rc.q.trim();
+  $('#rvTitle').textContent = `Relire · ${rc.days} derniers jours`;
+  $('#rvState').textContent = (rc.loading ? 'Mise à jour… · ' : '') + `${list.length} note${list.length > 1 ? 's' : ''}` + (q ? ` contenant « ${q} »` : '');
+  $('#rvOrder').title = rc.newestFirst ? "Plus récent d'abord (toucher pour inverser)" : "Plus ancien d'abord (toucher pour inverser)";
+  $('#rvOrder').setAttribute('aria-label', $('#rvOrder').title);
+  const box = $('#rvList');
+  if (!list.length) { box.innerHTML = `<p class="rc-empty">${rc.loading ? 'Chargement des notes…' : 'Aucune note sur cette période.'}</p>`; return; }
+  box.innerHTML = list.map(e => {
+    const { fm, body } = daily.splitRaw(e.text);
+    const off = fm ? fm.split('\n').length - 1 : 0;
+    return `<article class="rv-day" data-rel="${escH(e.rel)}">
+      <header class="rv-head"><button type="button" class="rv-date" data-date="${e.date}" title="Ouvrir ce jour">${escH(capFirst(fmtDay(e.date, { weekday: 'long', day: 'numeric', month: 'long' })))}</button>
+      <span class="hint">${relDay(e.date)}</span></header>
+      <div class="md rv-md">${renderMarkdown(body, off, { embeds: true })}</div></article>`;
+  }).join('');
+  for (const cb of box.querySelectorAll('input[type=checkbox]')) cb.disabled = true;
+  for (const el of box.querySelectorAll('.embed')) {
+    const t = el.dataset.embed, w = parseInt(el.dataset.w, 10), rel = el.closest('.rv-day').dataset.rel;
+    el.innerHTML = `<img alt=""${w ? ` style="width:${w}px"` : ''}>`;
+    Promise.resolve(ctx.loadImage(t, rel)).then(u => { if (u) el.querySelector('img').src = u; else el.textContent = `⚠ ${t}`; }).catch(() => { el.textContent = `⚠ ${t}`; });
+  }
+}
+export function openReview() {
+  if (!configured()) return;
+  if (!wide() && rc.drawer) { rc.drawer = false; renderRecent(); history.replaceState(null, ''); } // le dialogue prend la place du panneau dans l'historique
+  renderReview();
+  ctx.openDlg($('#dlgReview'));
+  $('#rvList').scrollTop = 0;
+  loadRecent();
+}
+
+function initRecent() {
+  $('#btnRecent').onclick = toggleRecent;
+  $('#rcClose').onclick = () => setRecentOpen(false);
+  $('#rcBackdrop').onclick = () => setRecentOpen(false);
+  $('#rcReview').onclick = openReview;
+  $('#rcDays').onchange = e => { rc.days = +e.target.value; LS.set('nq.recentDays', rc.days); renderRecent(); loadRecent({ force: true }); };
+  $('#rcFilter').addEventListener('input', e => { rc.q = e.target.value; renderRecent(); });
+  $('#rcList').addEventListener('click', e => {
+    const it = e.target.closest('.rc-item');
+    if (!it) return;
+    if (!wide()) setRecentOpen(false);
+    openDay(it.dataset.date);
+  });
+  $('#rvOrder').onclick = () => { rc.newestFirst = !rc.newestFirst; LS.set('nq.reviewNewest', rc.newestFirst); renderReview(); $('#rvList').scrollTop = 0; };
+  $('#rvList').addEventListener('click', e => {
+    const d = e.target.closest('.rv-date');
+    const a = e.target.closest('a.wikilink');
+    if (!d && !a) return;
+    e.preventDefault();
+    ctx.closeDlg($('#dlgReview'));
+    if (d) openDay(d.dataset.date); else ctx.openLink(a.dataset.link);
+  });
+  window.addEventListener('popstate', () => { if (rc.drawer && !history.state?.rc) { rc.drawer = false; renderRecent(); } });
+  matchMedia('(min-width: 900px)').addEventListener('change', () => {
+    if (rc.drawer) { rc.drawer = false; if (history.state?.rc) history.back(); }
+    renderRecent();
+  });
+}
+
 // ---------- Navigation ----------
 function shiftDay(n) {
   const d = fromYmd(cur.date);
@@ -391,8 +605,9 @@ export async function show() {
   document.body.classList.add('view-notes');
   $('#notesView').hidden = false;
   $('#ntSetup').hidden = configured();
-  $('#ntMain').hidden = !configured();
+  $('#ntBody').hidden = !configured();
   $('.nt-sub').hidden = !configured();
+  renderRecent();
   if (!configured()) { ctx.setTitle('Notes'); return; }
   renderHeader();
   Promise.resolve(ctx.ensureIndex()).then(() => ed.refresh()); // liens existants / absents
@@ -401,8 +616,9 @@ export async function show() {
   const want = cur.follow ? todayStr() : cur.date;
   if (!cur.loaded || want !== cur.date || pathsFor(want).full !== cur.full) await openDay(want, { follow: cur.follow });
   else { renderHeader(); if (!drafts[cur.full]) refresh({ quiet: true }); }
-  if (active && mode !== 'read' && document.activeElement?.tagName !== 'INPUT') focusEnd();
+  if (active && mode !== 'read' && document.activeElement?.tagName !== 'INPUT' && !rc.drawer) focusEnd();
   flushOtherDrafts();
+  if (rcVisible()) loadRecent();
 }
 
 /** Quitte l'onglet : la note part tout de suite. */
@@ -411,6 +627,7 @@ export function hide() {
   active = false;
   document.body.classList.remove('view-notes');
   $('#notesView').hidden = true;
+  if (rc.drawer) { rc.drawer = false; if (history.state?.rc) history.back(); }
   ed.view.contentDOM.blur();
   if (drafts[cur.full]) saveNow();
   ctx.onSelection();
@@ -458,6 +675,7 @@ export function init(c) {
   });
   $('#ntDatePick').addEventListener('change', e => { if (e.target.value) openDay(e.target.value); });
   setMode(mode === 'read' ? 'read' : 'edit', { focus: false });
+  initRecent();
 
   window.addEventListener('online', () => { if (active) refresh({ quiet: true }); flushOtherDrafts(); });
   window.addEventListener('offline', () => { if (active) setState('offline', drafts[cur.full] ? 'Hors ligne · gardé sur le téléphone' : 'Hors ligne'); });
@@ -468,6 +686,7 @@ export function init(c) {
     if (cur.follow && cur.date !== todayStr() && !drafts[cur.full]) { openDay(todayStr()); return; }
     renderHeader();
     if (!drafts[cur.full]) refresh({ quiet: true });
+    if (rcVisible()) loadRecent();
   });
   window.addEventListener('pagehide', () => { if (drafts[cur.full]) saveNow(); });
 }

@@ -175,3 +175,48 @@ export function splitRaw(text) {
   const m = t.match(/^﻿?---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/);
   return m ? { fm: m[0], body: t.slice(m[0].length) } : { fm: '', body: t };
 }
+
+// ---------- Aperçus (jours récents) ----------
+
+/** Texte brut d'une ligne Markdown, pour un aperçu d'une ligne. */
+export function plainLine(line) {
+  return String(line).trim()
+    .replace(/^#{1,6}\s+/, '')
+    .replace(/^(?:>\s?)+/, '')
+    .replace(/^(?:[-*+]|\d+[.)])\s+(?:\[[^\]]\]\s*)?/, '')
+    .replace(/!\[\[[^\]]*\]\]/g, '🖼')
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, '🖼')
+    .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2')
+    .replace(/\[\[([^\]#|]+)(?:#[^\]]*)?\]\]/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/\*\*|__|==|~~|`/g, '')
+    .replace(/(^|[\s(])[*_](\S(?:[^*_]*\S)?)[*_](?=[\s).,;:!?]|$)/g, '$1$2')
+    .trim();
+}
+
+/**
+ * Ce qu'une note du jour contient vraiment : frontmatter, lignes du modèle, puces et cases vides ignorés.
+ * `tpl` : le modèle déjà appliqué à ce jour (ses lignes ne comptent pas comme du contenu).
+ * Renvoie { empty, lines: [{ text, heading }], tasks: { done, total } }.
+ */
+export function digest(text, tpl = '') {
+  const tplLines = new Set(splitRaw(tpl).body.split('\n').map(l => l.trim()).filter(Boolean));
+  const lines = [];
+  const tasks = { done: 0, total: 0 };
+  let code = false;
+  for (const raw of splitRaw(text).body.split('\n')) {
+    const t = raw.trim();
+    if (/^(```|~~~)/.test(t)) { code = !code; continue; }
+    if (!t || tplLines.has(t)) continue;
+    if (code) { lines.push({ text: t, heading: false }); continue; }
+    if (/^(?:[-*+]|\d+[.)])(?:\s+\[[^\]]?\])?$/.test(t) || /^([-*_])\1{2,}$/.test(t)) continue; // puce ou case vide, séparateur
+    const task = t.match(/^(?:[-*+]|\d+[.)])\s+\[([^\]])\]\s+\S/);
+    if (task) { tasks.total++; if (task[1] !== ' ') tasks.done++; }
+    const p = plainLine(t);
+    if (p) lines.push({ text: p, heading: /^#{1,6}\s/.test(t) });
+  }
+  return { empty: !lines.length, lines, tasks };
+}
+
+/** Minuscules sans accents, pour filtrer. */
+export const fold = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();

@@ -545,6 +545,9 @@ body.view-vault #btnToday { display: none; }
 .rc-snip mark { background: rgba(255, 208, 0, .4); color: inherit; border-radius: 2px; }
 .rc-tasks { font-size: .72rem; font-weight: 600; color: var(--muted); }
 .rc-tasks.done { color: var(--accent); }
+.rc-more { display: block; width: calc(100% - 16px); margin: 8px; min-height: 36px; border: 1px solid var(--border); border-radius: 10px; background: transparent; color: var(--muted); font-size: .82rem; font-weight: 600; }
+.rc-more:hover { background: var(--surface2); color: var(--fg); }
+.rv-end { text-align: center; color: var(--muted); padding: 16px; }
 .rc-empty { padding: 16px 10px; margin: 0; font-size: .85rem; color: var(--muted); }
 .rc-state { padding: 6px 14px calc(8px + env(safe-area-inset-bottom)); border-top: 1px solid var(--border); font-size: .74rem; }
 .rc-backdrop { display: none; }

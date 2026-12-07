@@ -134,7 +134,14 @@ async function load() {
 
 function status(msg) { const s = $('#vtStatus'); s.textContent = msg || ''; s.hidden = !msg; }
 
-export async function sync({ quiet = true } = {}) {
+let syncP = null;
+/** Synchronise le coffre ; si une synchro est déjà en cours, renvoie celle-là (on peut attendre la fin). */
+export function sync(opts) {
+  if (syncP) return syncP;
+  syncP = syncNow(opts).finally(() => { syncP = null; });
+  return syncP;
+}
+async function syncNow({ quiet = true } = {}) {
   if (syncing || !vaultPath() || !auth.isLoggedIn()) return;
   await load();
   syncing = true;
@@ -850,6 +857,14 @@ export function suggest(q) {
 }
 /** Le lien [[cible]] mène-t-il à une note existante ? (pour l'afficher pâle sinon) */
 export const linkExists = t => !Object.keys(meta.items).length || !!resolve(t);
+/** Texte des notes du coffre gardé dans le navigateur : chemin relatif en minuscules (avec .md) -> { eTag, text }. */
+export async function noteTexts() {
+  if (!configured()) return new Map();
+  await load();
+  const out = new Map();
+  for (const [id, t] of Object.entries(texts)) if (t && paths[id] && visible(id)) out.set(paths[id].toLowerCase(), t);
+  return out;
+}
 /** Prépare l'index du coffre (pour la complétion dans l'onglet Notes). */
 export async function ensureIndex() {
   if (!configured()) return;

@@ -62,7 +62,7 @@ Mêmes boutons en haut (‹ › pour changer de jour, toucher le titre pour choi
   gardés ; sinon l'appli demande laquelle garder (l'autre reste dans l'historique des versions de OneDrive).
   Si la note du jour a été créée ailleurs entre-temps, ton texte est ajouté à la fin.
 - Jour précédent / suivant, choix d'une date en touchant le titre, mode **Lecture** (cases cochables).
-- **Jours récents** (bouton à gauche du chemin de la note) : les jours écrits des 7, 14, 21 ou 31 derniers jours,
+- **Jours récents** (bouton à gauche du chemin de la note) : les jours écrits des 7, 14, 21 ou 31 derniers jours, ou **Tout**,
   groupés par semaine, avec les premières lignes et l'avancement des cases à cocher. Les lignes du modèle, le frontmatter,
   les puces et cases vides ne comptent pas : un jour où seul le modèle est rempli n'apparaît pas.
   Sur grand écran, le panneau reste ouvert à gauche de la note ; sur téléphone, il s'ouvre par-dessus (retour pour fermer).
@@ -70,6 +70,9 @@ Mêmes boutons en haut (‹ › pour changer de jour, toucher le titre pour choi
 - **Tout relire** : toutes les notes de la période à la suite, en lecture, avec la date en en-tête fixe
   (plus récente ou plus ancienne d'abord). Toucher une date ouvre ce jour. Les notes sont gardées sur le téléphone :
   seules celles qui ont changé sont retéléchargées, et la relecture marche hors ligne.
+  **Tout** s'appuie sur l'index du coffre (le même que l'onglet Coffre) : la première fois, tout le coffre est lu,
+  ensuite seules les notes modifiées. Le panneau affiche 60 jours à la fois (« Voir plus »), et « Tout relire »
+  rend les notes par paquets au fil du défilement.
 - **Assistant IA** : le même que pour l'agenda (`_IA/consignes/`, `source: notes` depuis cet onglet).
   Bouton trombone pour joindre la note du jour ; sélectionne un passage puis **« Envoyer à l'IA »**
   pour l'envoyer cité dans la consigne, avec la note en lien.

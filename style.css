@@ -715,6 +715,16 @@ body.view-vault #selAsk { bottom: calc(80px + env(safe-area-inset-bottom)); }
 .cm-tag { color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 0 6px; font-size: .9em; }
 .cm-bullet { color: var(--muted); display: inline-block; width: 1.1em; text-align: center; font-weight: 700; }
 input.cm-task { width: 1.05em; height: 1.05em; margin: 0 .35em 0 .1em; vertical-align: -.15em; accent-color: var(--accent); cursor: pointer; min-height: 0 !important; padding: 0 !important; }
+/* Tableaux et citations de sections dans l'éditeur */
+.cm-table { margin: 6px 0; padding: 0; background: transparent; font-size: .95em; cursor: text; }
+.cm-table .tbl { overflow-x: auto; margin: 0; }
+.cm-table table { min-width: 40%; }
+.cm-transclude, .md .embed-note { display: block; margin: 6px 0; padding: 0; background: transparent; font-size: .95em; cursor: text; }
+.cm-transclude .vt-transclude, .embed-note .vt-transclude { margin: 0; }
+.vt-transclude > a.wikilink:first-child { display: inline-block; font-size: .8rem; font-weight: 600; margin: 2px 0 4px; }
+.cm-wikilink-sep { color: var(--muted); }
+.cm-flash, .md .flash, .vt-md .flash { animation: flashH 1.6s ease-out; border-radius: 6px; }
+@keyframes flashH { 0%, 30% { background: var(--accent-soft); } 100% { background: transparent; } }
 .cm-embed { display: inline-block; max-width: 100%; vertical-align: top; }
 .cm-embed img { display: block; max-width: 100%; border-radius: 6px; margin: 4px 0; }
 .cm-embed.missing { color: var(--danger); font-size: .88em; }

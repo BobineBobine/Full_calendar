@@ -5,7 +5,7 @@
 
 import * as auth from './auth.js';
 import * as graph from './graph.js';
-import { renderMarkdown, toggleTask } from './markdown.js';
+import { renderMarkdown, toggleTask, headingsOf, headingLinkText, sectionOf, headingElement } from './markdown.js';
 import { splitRaw } from './daily.js';
 import { createEditor } from './editor.js';
 
@@ -301,7 +301,7 @@ function headerTitle() {
   ctx.setTitle(cur.id && meta.items[cur.id] ? base(meta.items[cur.id].name) : 'Coffre');
 }
 
-export async function openNote(id, { push = true } = {}) {
+export async function openNote(id, { push = true, section = '' } = {}) {
   if (!id || !meta.items[id]) return;
   await flush();
   const it = meta.items[id];
@@ -324,6 +324,7 @@ export async function openNote(id, { push = true } = {}) {
   renderTree();
   renderBacklinks();
   $('#vtPane').scrollTop = 0;
+  if (section) requestAnimationFrame(() => goToSection(section));
   // Version la plus récente sur OneDrive
   if (auth.isLoggedIn()) {
     try {
@@ -388,8 +389,7 @@ async function loadEmbed(el) {
       el.querySelector('img').src = blobs.get(id);
     } catch (e) { el.innerHTML = `<span class="hint">⚠ Image non chargée (${esc(it.name)})</span>`; }
   } else if (isMd(it.name)) {
-    const t = texts[id]?.text;
-    el.innerHTML = `<div class="vt-transclude"><a class="wikilink" data-link="${esc(base(paths[id]))}">${esc(base(it.name))}</a>${t != null ? renderMarkdown(splitRaw(t).body) : ''}</div>`;
+    el.innerHTML = transclude(id, el.dataset.embed);
   } else {
     el.innerHTML = `<a class="wikilink" data-link="${esc(paths[id])}">📎 ${esc(it.name)}</a>`;
   }
@@ -563,11 +563,40 @@ function closeNote() {
   headerTitle(); renderTree();
 }
 
-/** Clic sur un lien [[…]] : ouvre la note, ou la crée si elle n'existe pas (comme Obsidian). */
+/** Section citée ![[note#Titre]] (ou la note entière) en HTML. */
+function transclude(id, target) {
+  const t = texts[id]?.text;
+  const sec = String(target).split('|')[0].split('#').slice(1).join('#').trim();
+  const name = base(meta.items[id].name);
+  const link = `${linkText(id)}${sec ? '#' + sec : ''}`;
+  let body = t != null ? splitRaw(t).body : null;
+  if (body != null && sec && !sec.startsWith('^')) {
+    const part = sectionOf(body, sec);
+    if (part == null) return `<div class="vt-transclude"><a class="wikilink" data-link="${esc(link)}">${esc(name)}</a><p class="hint">⚠ Section « ${esc(sec)} » introuvable</p></div>`;
+    body = part;
+  }
+  return `<div class="vt-transclude"><a class="wikilink" data-link="${esc(link)}">${esc(name)}${sec ? ' › ' + esc(sec.replace(/^\^/, '').replace(/#/g, ' › ')) : ''}</a>${body != null ? renderMarkdown(body) : '<p class="hint">Note pas encore lue.</p>'}</div>`;
+}
+
+/** Va au titre « section » de la note ouverte (lecture ou modification). */
+function goToSection(section) {
+  if (mode === 'read') {
+    const h = headingElement($('#vtPreview'), splitRaw(ed.value).body, section);
+    if (h) { h.scrollIntoView({ block: 'start', behavior: 'smooth' }); h.classList.remove('flash'); void h.offsetWidth; h.classList.add('flash'); return; }
+  } else if (ed.scrollToHeading(section)) return;
+  ctx.toast(`Section « ${section} » introuvable`);
+}
+
+/** Clic sur un lien [[…]] : ouvre la note (au bon titre), ou la crée si elle n'existe pas (comme Obsidian). */
 async function followLink(target) {
-  if (target.startsWith('#')) return; // titre de la note courante
+  const [noteName, ...rest] = target.split('|')[0].split('#');
+  const section = rest.join('#').trim();
+  if (!noteName.trim()) { if (section && cur.id) goToSection(section); return; } // [[#Titre]] : dans la note ouverte
   const id = resolve(target, cur.id);
-  if (id) { openNote(id); return; }
+  if (id) {
+    if (id === cur.id && section) goToSection(section); else openNote(id, { section });
+    return;
+  }
   const name = target.split('|')[0].split('#')[0].trim();
   if (!await ctx.askConfirm('Créer la note ?', `« ${name} » n'existe pas encore.`, 'Créer')) return;
   const parts = name.split('/');
@@ -857,6 +886,21 @@ export function suggest(q) {
 }
 /** Le lien [[cible]] mène-t-il à une note existante ? (pour l'afficher pâle sinon) */
 export const linkExists = t => !Object.keys(meta.items).length || !!resolve(t);
+const dirOf = rel => (rel ? String(rel).split('/').slice(0, -1).join('/') : null);
+/** Titres de la note visée par un lien (pour compléter [[note#…), depuis la note `fromRel`. */
+export async function headings(target, fromRel = '') {
+  await load();
+  const id = resolve(target, null, dirOf(fromRel));
+  const t = id && texts[id]?.text;
+  return t == null ? [] : headingsOf(t).map(h => ({ text: headingLinkText(h.text), level: h.level }));
+}
+/** Citation ![[note]] ou ![[note#Titre]] en HTML (null si ce n'est pas une note : image, fichier). */
+export async function embedHTML(target, fromRel = '') {
+  await load();
+  const id = resolve(target, null, dirOf(fromRel));
+  if (!id) return `<span class="hint">⚠ ${esc(String(target).split('|')[0])} introuvable</span>`;
+  return isMd(meta.items[id].name) ? transclude(id, target) : null;
+}
 /** Texte des notes du coffre gardé dans le navigateur : chemin relatif en minuscules (avec .md) -> { eTag, text }. */
 export async function noteTexts() {
   if (!configured()) return new Map();
@@ -933,6 +977,8 @@ export function init(c) {
     suggest,
     linkExists: t => !!resolve(t, cur.id),
     onLink: t => followLink(t),
+    headings: t => headings(t, cur.id ? paths[cur.id] : ''),
+    loadEmbed: t => embedHTML(t, cur.id ? paths[cur.id] : ''),
     loadImage: t => imageURL(t, cur.id ? paths[cur.id] : ''),
     onFiles: files => attachFiles(files, cur.id ? paths[cur.id] : ''),
   });

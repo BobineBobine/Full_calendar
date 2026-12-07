@@ -12,7 +12,7 @@ export function inline(src) {
   s = s
     .replace(/!\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_, t, w) => (embeds ? `<span class="embed" data-embed="${t}"${w ? ` data-w="${w}"` : ''}></span>` : ''))
     .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '<a class="wikilink" data-link="$1">$2</a>')
-    .replace(/\[\[([^\]]+)\]\]/g, (_, t) => `<a class="wikilink" data-link="${t}">${t.replace(/#\^?/, ' › ')}</a>`)
+    .replace(/\[\[([^\]]+)\]\]/g, (_, t) => `<a class="wikilink" data-link="${t}">${t.startsWith('#') ? t.slice(1).replace(/^\^/, '').replace(/#/g, ' › ') : t.replace(/#\^?/g, ' › ')}</a>`)
     .replace(/!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g, (_, a, u) => (embeds ? `<img src="${u}" alt="${a}" loading="lazy">` : ''))
     .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>')
     .replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>')
@@ -34,7 +34,73 @@ export function renderMarkdown(body, lineOffset = 0, opts = {}) {
   try { return render(body, lineOffset); } finally { embeds = false; }
 }
 
-const cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+/** Cellules d'une ligne de tableau ; « \| » (lien [[note\|alias]] dans un tableau) ne coupe pas la cellule. */
+export function cells(l) {
+  const t = l.trim().replace(/^\|/, '').replace(/(^|[^\\])\|$/, '$1');
+  return t.split(/(?<!\\)\|/).map(c => c.trim().replace(/\\\|/g, '|'));
+}
+/** Alignement des colonnes d'après la ligne de séparation (|:--|:-:|--:|). */
+const aligns = sep => cells(sep).map(c => (/^:-+:$/.test(c) ? 'center' : /^-+:$/.test(c) ? 'right' : ''));
+
+/** Tableau Markdown (lignes brutes, séparation comprise) en HTML. */
+export function renderTable(lines) {
+  const [head, sep, ...rows] = lines;
+  const al = aligns(sep || '');
+  const n = cells(head).length;
+  const td = (tag, c, i) => `<${tag}${al[i] ? ` style="text-align:${al[i]}"` : ''}>${inline(c)}</${tag}>`;
+  const row = (r, tag) => { const cs = cells(r); while (cs.length < n) cs.push(''); return `<tr>${cs.slice(0, n).map((c, i) => td(tag, c, i)).join('')}</tr>`; };
+  return `<div class="tbl"><table><thead>${row(head, 'th')}</thead><tbody>${rows.map(r => row(r, 'td')).join('')}</tbody></table></div>`;
+}
+
+// ---------- Titres et sections (liens [[note#Titre]] et citations ![[note#Titre]]) ----------
+const foldKey = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+  .replace(/[*_=`~]|\[\[|\]\]/g, '').replace(/[#|^:%[\]\\/]/g, ' ').replace(/\s+/g, ' ').trim();
+/** Texte d'un titre tel qu'on l'écrit après # dans un lien (comme Obsidian : # | ^ : [ ] remplacés par des espaces). */
+export const headingLinkText = h => String(h).replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, '$2').replace(/\[\[([^\]]+)\]\]/g, '$1')
+  .replace(/[#|^:[\]\\]/g, ' ').replace(/\s+/g, ' ').trim();
+/** Titres d'une note (hors blocs de code et propriétés) : [{ level, text, line }], line = index dans `text`. */
+export function headingsOf(text) {
+  const lines = String(text || '').split('\n');
+  const out = [];
+  let i = 0, fence = false;
+  if (/^﻿?---\s*$/.test(lines[0] || '')) { const e = lines.findIndex((l, k) => k > 0 && /^---\s*$/.test(l)); if (e > 0) i = e + 1; }
+  for (; i < lines.length; i++) {
+    const l = lines[i];
+    if (/^\s*(```|~~~)/.test(l)) { fence = !fence; continue; }
+    if (fence) continue;
+    const m = l.match(/^(#{1,6})\s+(.*?)\s*#*\s*$/);
+    if (m && m[2]) out.push({ level: m[1].length, text: m[2], line: i });
+  }
+  return out;
+}
+/** Titre visé par « Titre » ou « Titre parent#Sous-titre » (comme Obsidian), ou null. */
+export function findHeading(text, section) {
+  const hs = headingsOf(text);
+  const parts = String(section || '').split('#').map(foldKey).filter(Boolean);
+  if (!parts.length) return null;
+  let from = 0, found = null;
+  for (const p of parts) {
+    const k = hs.findIndex((h, j) => j >= from && foldKey(h.text) === p);
+    if (k < 0) return parts.length > 1 ? hs.find(h => foldKey(h.text) === parts[parts.length - 1]) || null : null;
+    found = hs[k]; from = k + 1;
+  }
+  return found;
+}
+/** Élément <h…> d'un aperçu rendu par renderMarkdown(body) qui correspond à « section » (ou null). */
+export function headingElement(container, body, section) {
+  const h = findHeading(body, section);
+  if (!h) return null;
+  const k = headingsOf(body).findIndex(x => x.line === h.line);
+  return [...container.querySelectorAll(':scope > h3, :scope > h4, :scope > h5, :scope > h6')][k] || null;
+}
+/** Texte d'une section : du titre jusqu'au prochain titre de même niveau ou plus haut. Null si introuvable. */
+export function sectionOf(text, section) {
+  const h = findHeading(text, section);
+  if (!h) return null;
+  const lines = String(text).split('\n');
+  const next = headingsOf(text).find(x => x.line > h.line && x.level <= h.level);
+  return lines.slice(h.line, next ? next.line : lines.length).join('\n').replace(/\s+$/, '');
+}
 
 function render(body, lineOffset) {
   const lines = body.split('\n');
@@ -46,9 +112,7 @@ function render(body, lineOffset) {
 
   const closeTable = () => {
     if (!table) return;
-    const [head, ...rows] = table;
-    out.push(`<div class="tbl"><table><thead><tr>${cells(head).map(c => `<th>${inline(c)}</th>`).join('')}</tr></thead><tbody>${
-      rows.map(r => `<tr>${cells(r).map(c => `<td>${inline(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`);
+    out.push(renderTable(table));
     table = null;
   };
   lines.forEach((raw, i) => {
@@ -62,7 +126,7 @@ function render(body, lineOffset) {
     if (/^\s*(```|~~~)/.test(line)) { flushPara(); closeList(); closeTable(); fence = []; return; }
     // Tableaux | a | b |
     if (/^\s*\|.*\|\s*$/.test(line)) {
-      if (table) { if (!/^\s*\|[\s:|-]+\|\s*$/.test(line)) table.push(line); return; }
+      if (table) { table.push(line); return; }
       const nxt = (lines[i + 1] || '').replace(/\r$/, '');
       if (/^\s*\|[\s:|-]+\|\s*$/.test(nxt) && nxt.includes('-')) { flushPara(); closeList(); table = [line]; return; }
     }

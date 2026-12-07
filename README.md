@@ -96,6 +96,13 @@ Un « Obsidian en ligne » branché sur OneDrive, pensé pour l'ordinateur (s'ad
   **Glisser-déposer** une note ou un dossier pour le déplacer (à la souris).
 - **Renommer** une note propose de **mettre à jour les liens** qui pointent vers elle, comme Obsidian.
 - **Complétion des liens** : taper `[[` propose les notes du coffre (↑ ↓, Entrée), dans le Coffre **et dans l'onglet Notes**.
+- **Tableaux** Markdown affichés comme de vrais tableaux, aussi pendant l'écriture (Coffre et Notes) : toucher le tableau
+  montre le texte pour le modifier. Alignement des colonnes (`:--:`) et liens `[[note\|alias]]` dans les cellules gérés.
+- **Liens vers une section** : après `[[Note#`, les titres de la note sont proposés (`[[#` : titres de la note ouverte).
+  `[[Note#Titre]]` s'affiche « Note › Titre » et ouvre la note **à ce titre** (surligné un instant) ;
+  `[[#Titre]]` fait défiler la note ouverte. Titres imbriqués `[[Note#Partie#Sous-partie]]` acceptés.
+- **Citer une section** : `![[Note#Titre]]` affiche la section (du titre jusqu'au titre suivant de même niveau),
+  `![[Note]]` la note entière, en lecture comme pendant l'écriture, dans le Coffre, la note du jour et « Tout relire ».
   Les liens de la note du jour et des fiches d'événements s'ouvrent dans le Coffre.
 - **Créer** (Ctrl+N), **renommer** (en modifiant le titre), **supprimer** (corbeille OneDrive), ouvrir dans Obsidian.
 - ‹ › en haut : note précédente / suivante (aussi Alt+← / Alt+→). Ctrl+O : chercher.
@@ -155,7 +162,7 @@ Un « Obsidian en ligne » branché sur OneDrive, pensé pour l'ordinateur (s'ad
 ## Développement
 
 Aucune étape de build. Pour lancer en local : `python3 -m http.server`.
-Tests : `node tests/md.test.mjs && node tests/extra.test.mjs && node tests/daily.test.mjs`.
+Tests : `node tests/md.test.mjs && node tests/extra.test.mjs && node tests/daily.test.mjs && node tests/sections.test.mjs`.
 
 - `js/md.js` : lecture et écriture du format Full Calendar.
 - `js/graph.js` : accès OneDrive (Microsoft Graph).
